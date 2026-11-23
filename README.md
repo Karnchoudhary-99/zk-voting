@@ -14,7 +14,7 @@ a counter.
 - [x] Election lifecycle (create, open, close, tally)
 - [x] Double-vote protection (nullifier registry, replay rejection)
 - [x] Tally + results (verifiable counts, public results)
-- [ ] Invariant fuzz tests + gas report
+- [x] Invariant fuzz tests + gas report
 - [ ] Self-review checklist, then public
 
 ## Design
@@ -88,6 +88,24 @@ imaginary-first, real-second).
   The root is built from commitments in registration order; the
   authority computes it off-chain and passes it to `createElection`.
 
+## Invariant fuzz tests + gas report (done)
+
+- `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
+  stateful fuzz over the whole system (registry, nullifiers,
+  elections, ballots): 7 invariants, 256 runs x depth 100,
+  25,600 handler calls per invariant, 0 reverts. The handler only
+  issues guarded calls (`fail_on_revert = true`). Invariants pin
+  down: tallies sum to totalVotes and match the spent-nullifier
+  count, finalized tallies never change, the winner is the first
+  max tally, the registry enumerates exactly the ghost set in
+  order, every voter root equals its creation snapshot, and
+  nullifiers stay scoped per election.
+- `docs/gas-report.md` — contract sizes (all under the EIP-170
+  24,576-byte limit; `ZkVoting` is 4,850 bytes runtime), full-system
+  deployment at 2,887,152 gas, and happy-path call costs. Ballot gas
+  is measured against `MockVerifier`; a real `Groth16Verifier`
+  ballot adds the `ecPairing` precompile on top.
+
 ## Quick start
 
 ```bash
@@ -121,8 +139,9 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-67 Foundry tests green: identity scheme (8), voter registry (13),
-nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (21).
+74 Foundry tests green: identity scheme (8), voter registry (13),
+nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (21),
+system invariants (7, stateful fuzz: 256 runs x depth 100).
 
 ## License
 

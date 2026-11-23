@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+import {Test} from "forge-std/Test.sol";
+import {Identity} from "../src/Identity.sol";
+import {Merkle} from "../src/Merkle.sol";
+import {MockVerifier} from "../src/MockVerifier.sol";
+import {NullifierRegistry} from "../src/NullifierRegistry.sol";
+import {VoterRegistry} from "../src/VoterRegistry.sol";
+import {ZkVoting} from "../src/ZkVoting.sol";
+
+/// @title ZkVotingHandler — stateful fuzz driver for the voting system
+/// @notice Drives the whole system (registry + elections + ballots) with
+///   guarded actions only: every action checks its preconditions and
+///   returns early when they are not met, so the invariant run never
+///   reverts on purpose (`fail_on_revert = true`). The handler mirrors
+///   the on-chain state in ghost variables the invariant assertions read.
+///
+///   Identities come from a fixed pool of 8. Each identity has fixed
+///   secrets, so its commitment and per-election nullifier are
+///   deterministic — the same identity voting twice in one election
+///   reuses the same nullifier, which is exactly the double vote the
+///   system must reject.
+contract ZkVotingHandler is Test {
+    /// @notice Number of identities in the fixed pool.
+    uint256 public constant IDENTITY_COUNT = 8;
+
+    MockVerifier public verifier;
+    NullifierRegistry public nullifiers;
+    VoterRegistry public registry;
+    ZkVoting public voting;
+
+    /// @notice Registered commitments, in registration order (mirrors the registry).
+    bytes32[] public registeredList;
+    /// @notice commitment => registered (ghost copy of the registry set).
+    mapping(bytes32 => bool) public ghostRegistered;
+
+    /// @notice electionId => voter commitments snapshotted at creation.
+    mapping(uint256 => bytes32[]) public electionVoters;
+    /// @notice electionId => number of choices.
+    mapping(uint256 => uint256) public ghostChoiceCount;
+    /// @notice electionId => choice => ghost tally.
+    mapping(uint256 => mapping(uint256 => uint256)) public ghostTallies;
+    /// @notice electionId => ghost total votes.
+    mapping(uint256 => uint256) public ghostTotalVotes;
+    /// @notice electionId => nullifier => spent (ghost copy).
+    mapping(uint256 => mapping(bytes32 => bool)) public ghostSpent;
+    /// @notice electionId => ghost spent-nullifier count.
+    mapping(uint256 => uint256) public ghostSpentCount;
+    /// @notice electionId => nullifiers spent, in spend order (for cross-election checks).
+    mapping(uint256 => bytes32[]) public electionSpentList;
+    /// @notice electionId => finalized (ghost copy).
+    mapping(uint256 => bool) public ghostFinalized;
+    /// @notice electionId => choice => tally at finalize time.
+    mapping(uint256 => mapping(uint256 => uint256)) public ghostFinalTallies;
+    /// @notice electionId => voting window start.
+    mapping(uint256 => uint256) public electionVotingStart;
+    /// @notice electionId => voting window end.
+    mapping(uint256 => uint256) public electionVotingEnd;
+
+    /// @notice Number of elections created.
+    uint256 public electionsCreated;
+    /// @notice Number of handler actions executed (activity gauge).
+    uint256 public actionsTaken;
+
+    uint256[2] internal proofA = [uint256(1), uint256(2)];
+    uint256[2][2] internal proofB = [
+        [
+            10857046999023057135944570762232829481370756359578518086990519993285655852781,
+            11559732032986387107991004021392285783925812861821192530917403151452391805634
+        ],
+        [
+            8495653923123431417604973247489272438418190587263600148770280649306958101930,
+            4082367875863433681332203403145435568316851327593401208105741076214120093531
+        ]
+    ];
+    uint256[2] internal proofC = [uint256(1), uint256(2)];
+
+    constructor() {
+        verifier = new MockVerifier();
+        nullifiers = new NullifierRegistry();
+        registry = new VoterRegistry();
+        voting = new ZkVoting(verifier, nullifiers);
+        nullifiers.transferOwnership(address(voting));
+    }
+
+    /// @notice Identity `i`'s secret (fixed pool, deterministic).
+    function identitySecret(uint256 i) public pure returns (uint256) {
+        return 0x1000 + i;
+    }
+
+    /// @notice Identity `i`'s nullifier secret (fixed pool, deterministic).
+    function identityNullifierSecret(uint256 i) public pure returns (uint256) {
+        return 0x2000 + i;
+    }
+
+    /// @notice Identity `i`'s registered commitment.
+    function identityCommitment(uint256 i) public pure returns (bytes32) {
+        return Identity.computeCommitment(identitySecret(i), identityNullifierSecret(i));
+    }
+
+    /// @notice Identity `i`'s nullifier for an election.
+    function identityNullifier(uint256 i, uint256 electionId) public pure returns (bytes32) {
+        return Identity.computeNullifier(identityNullifierSecret(i), electionId);
+    }
+
+    /// @notice Number of currently registered voters (ghost list length).
+    function registeredListLength() external view returns (uint256) {
+        return registeredList.length;
+    }
+
+    /// @notice Voter commitments snapshotted for an election (memory copy).
+    function electionVoterList(uint256 electionId) external view returns (bytes32[] memory) {
+        return electionVoters[electionId];
+    }
+
+    /// @notice Nullifiers spent in an election, in spend order (memory copy).
+    function electionSpentNullifiers(uint256 electionId) external view returns (bytes32[] memory) {
+        return electionSpentList[electionId];
+    }
+
+    /// @notice Register one pooled identity (no-op if already registered).
+    function registerVoter(uint256 seed) public {
+        uint256 i = seed % IDENTITY_COUNT;
+        bytes32 commitment = identityCommitment(i);
+        if (ghostRegistered[commitment]) return;
+        registry.register(commitment);
+        registeredList.push(commitment);
+        ghostRegistered[commitment] = true;
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Revoke one pooled identity (no-op if not registered).
+    /// @dev Ghost list mirrors the registry's swap-and-pop exactly, so
+    ///   enumeration order stays identical on both sides.
+    function revokeVoter(uint256 seed) public {
+        uint256 i = seed % IDENTITY_COUNT;
+        bytes32 commitment = identityCommitment(i);
+        if (!ghostRegistered[commitment]) return;
+        registry.revoke(commitment);
+        uint256 index = _indexOfGhost(commitment);
+        uint256 lastIndex = registeredList.length - 1;
+        if (index != lastIndex) {
+            registeredList[index] = registeredList[lastIndex];
+        }
+        registeredList.pop();
+        delete ghostRegistered[commitment];
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Create an election over the currently registered voters.
+    function createElection(uint256 seed) public {
+        if (registeredList.length == 0) return;
+        uint256 choiceCount = 2 + (seed % 3);
+        string[4] memory names = ["Choice A", "Choice B", "Choice C", "Choice D"];
+        string[] memory choices = new string[](choiceCount);
+        for (uint256 i = 0; i < choiceCount; ++i) {
+            choices[i] = names[i];
+        }
+        bytes32 root = Merkle.computeRoot(_registeredMemory());
+        uint256 start = block.timestamp;
+        uint256 end = block.timestamp + 1 days;
+        uint256 electionId = voting.createElection("Fuzz Election", choices, root, start, start, end);
+        for (uint256 i = 0; i < registeredList.length; ++i) {
+            electionVoters[electionId].push(registeredList[i]);
+        }
+        ghostChoiceCount[electionId] = choiceCount;
+        electionVotingStart[electionId] = start;
+        electionVotingEnd[electionId] = end;
+        unchecked {
+            ++electionsCreated;
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Cast a ballot for a pooled identity in an election.
+    /// @dev No-op unless the election exists, is open, is not finalized,
+    ///   the identity was in the election's voter snapshot, the
+    ///   nullifier is unspent there, and the verifier is accepting.
+    function castVote(uint256 electionSeed, uint256 identitySeed, uint256 choiceSeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (electionSeed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
+            return;
+        }
+        if (!verifier.accept()) return;
+        uint256 choiceCount = ghostChoiceCount[electionId];
+        uint256 choice = choiceSeed % choiceCount;
+        uint256 i = identitySeed % IDENTITY_COUNT;
+        bytes32 commitment = identityCommitment(i);
+        if (!_inSnapshot(electionId, commitment)) return;
+        bytes32 nullifier = identityNullifier(i, electionId);
+        if (ghostSpent[electionId][nullifier]) return;
+        voting.castVote(electionId, nullifier, choice, proofA, proofB, proofC);
+        ghostTallies[electionId][choice] += 1;
+        ghostTotalVotes[electionId] += 1;
+        ghostSpent[electionId][nullifier] = true;
+        ghostSpentCount[electionId] += 1;
+        electionSpentList[electionId].push(nullifier);
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Move time forward by 1-12 hours.
+    function warpTime(uint256 seed) public {
+        vm.warp(block.timestamp + 1 hours + (seed % 11 hours));
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Finalize an election whose window has ended (no-op otherwise).
+    function finalizeElection(uint256 seed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (seed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (block.timestamp < electionVotingEnd[electionId]) return;
+        voting.finalize(electionId);
+        ghostFinalized[electionId] = true;
+        uint256 choiceCount = ghostChoiceCount[electionId];
+        for (uint256 c = 0; c < choiceCount; ++c) {
+            ghostFinalTallies[electionId][c] = ghostTallies[electionId][c];
+        }
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Flip the mock verifier's accept switch.
+    function toggleVerifier() public {
+        verifier.setAccept(!verifier.accept());
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    function _registeredMemory() internal view returns (bytes32[] memory out) {
+        out = new bytes32[](registeredList.length);
+        for (uint256 i = 0; i < registeredList.length; ++i) {
+            out[i] = registeredList[i];
+        }
+    }
+
+    function _indexOfGhost(bytes32 commitment) internal view returns (uint256) {
+        for (uint256 i = 0; i < registeredList.length; ++i) {
+            if (registeredList[i] == commitment) return i;
+        }
+        revert("ZkVotingHandler: ghost commitment missing");
+    }
+
+    function _inSnapshot(uint256 electionId, bytes32 commitment) internal view returns (bool) {
+        bytes32[] storage voters = electionVoters[electionId];
+        for (uint256 i = 0; i < voters.length; ++i) {
+            if (voters[i] == commitment) return true;
+        }
+        return false;
+    }
+}

@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+import {Test} from "forge-std/Test.sol";
+import {Merkle} from "../src/Merkle.sol";
+import {ZkVotingHandler} from "./ZkVotingHandler.sol";
+
+/// @title ZkVotingInvariants — system-wide invariants for ZK voting
+/// @notice Stateful fuzz over the full system (registry, nullifiers,
+///   elections, ballots) via `ZkVotingHandler`. Runs 256 sequences of
+///   depth 100 with `fail_on_revert = true`, so any unexpected revert
+///   fails the run — the handler only issues guarded calls.
+///
+///   What the invariants pin down:
+///   - tally arithmetic: tallies sum to totalVotes, and totalVotes
+///     equals both the spent-nullifier count and the ghost ballot count;
+///   - finalization is one-way: finalized tallies never change;
+///   - the winner is always the first choice with the highest tally;
+///   - the voter registry enumerates exactly the ghost set, in order;
+///   - every election's voter root is the snapshot taken at creation;
+///   - nullifiers are scoped per election: spending one in election A
+///     never marks it spent in election B.
+contract ZkVotingInvariantsTest is Test {
+    ZkVotingHandler internal handler;
+
+    function setUp() public {
+        handler = new ZkVotingHandler();
+        targetContract(address(handler));
+    }
+
+    /// @notice Tallies, totals and nullifier counts agree, per election.
+    function invariant_talliesMatchNullifiers() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            (uint256[] memory tallies, uint256 total, , ) = handler.voting().results(id);
+            uint256 sum;
+            for (uint256 c = 0; c < tallies.length; ++c) {
+                assertEq(tallies[c], handler.ghostTallies(id, c), "tally != ghost tally");
+                sum += tallies[c];
+            }
+            assertEq(sum, total, "tallies do not sum to totalVotes");
+            assertEq(total, handler.ghostTotalVotes(id), "totalVotes != ghost total");
+            assertEq(total, handler.nullifiers().spentCount(id), "totalVotes != spent nullifiers");
+            assertEq(total, handler.ghostSpentCount(id), "totalVotes != ghost spent count");
+        }
+    }
+
+    /// @notice Finalized elections keep the exact tallies they had at finalize time.
+    function invariant_finalizedTalliesImmutable() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            if (!handler.ghostFinalized(id)) continue;
+            (uint256[] memory tallies, , , bool finalized) = handler.voting().results(id);
+            assertTrue(finalized, "ghost-finalized election not finalized on-chain");
+            for (uint256 c = 0; c < tallies.length; ++c) {
+                assertEq(tallies[c], handler.ghostFinalTallies(id, c), "finalized tally changed");
+            }
+        }
+    }
+
+    /// @notice The reported winner is the first choice with the highest tally.
+    function invariant_winnerIsFirstMax() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            (uint256[] memory tallies, , uint256 winner, ) = handler.voting().results(id);
+            uint256 best = 0;
+            for (uint256 c = 1; c < tallies.length; ++c) {
+                if (tallies[c] > tallies[best]) best = c;
+            }
+            assertEq(winner, best, "winner is not the first max tally");
+        }
+    }
+
+    /// @notice The registry enumerates exactly the ghost set, in the same order.
+    function invariant_registryMatchesGhost() public view {
+        uint256 count = handler.registry().registeredCount();
+        assertEq(count, handler.registeredListLength(), "registry count != ghost count");
+        for (uint256 i = 0; i < count; ++i) {
+            bytes32 commitment = handler.registry().commitmentAt(i);
+            assertEq(commitment, handler.registeredList(i), "registry order != ghost order");
+            assertTrue(handler.registry().isRegistered(commitment), "listed commitment not registered");
+            assertTrue(handler.ghostRegistered(commitment), "listed commitment not in ghost set");
+        }
+    }
+
+    /// @notice Every election's voter root is the snapshot taken at creation.
+    function invariant_voterRootIsCreationSnapshot() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            bytes32[] memory voters = handler.electionVoterList(id);
+            bytes32 expected = Merkle.computeRoot(voters);
+            (, , bytes32 root, , , , , , ) = handler.voting().getElection(id);
+            assertEq(root, expected, "voter root != creation snapshot root");
+        }
+    }
+
+    /// @notice A nullifier spent in one election is unspent in every other.
+    function invariant_nullifiersScopedPerElection() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 a = 1; a <= elections; ++a) {
+            bytes32[] memory spent = handler.electionSpentNullifiers(a);
+            for (uint256 i = 0; i < spent.length; ++i) {
+                assertTrue(handler.nullifiers().isSpent(a, spent[i]), "spent nullifier not marked spent");
+                assertTrue(handler.ghostSpent(a, spent[i]), "spent nullifier not in ghost set");
+                for (uint256 b = 1; b <= elections; ++b) {
+                    if (b == a) continue;
+                    assertFalse(handler.nullifiers().isSpent(b, spent[i]), "nullifier leaked across elections");
+                    assertFalse(handler.ghostSpent(b, spent[i]), "ghost nullifier leaked across elections");
+                }
+            }
+        }
+    }
+
+    /// @notice The on-chain election count matches the ghost count.
+    function invariant_electionCountMatchesGhost() public view {
+        assertEq(handler.voting().electionCount(), handler.electionsCreated(), "election count mismatch");
+    }
+}
