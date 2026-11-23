@@ -19,7 +19,11 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///   - the voter registry enumerates exactly the ghost set, in order;
 ///   - every election's voter root is the snapshot taken at creation;
 ///   - nullifiers are scoped per election: spending one in election A
-///     never marks it spent in election B.
+///     never marks it spent in election B;
+///   - cancellation is terminal: a cancelled election never finalizes
+///     and its tally stays frozen at the cancel-time total;
+///   - voting windows only move forward: an election's end is never
+///     earlier than the end it was created with.
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -114,5 +118,26 @@ contract ZkVotingInvariantsTest is Test {
     /// @notice The on-chain election count matches the ghost count.
     function invariant_electionCountMatchesGhost() public view {
         assertEq(handler.voting().electionCount(), handler.electionsCreated(), "election count mismatch");
+    }
+
+    /// @notice A cancelled election never finalizes and its tally stays frozen.
+    function invariant_cancelledElectionsFrozen() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            if (!handler.ghostCancelled(id)) continue;
+            (, uint256 total, , bool finalized) = handler.voting().results(id);
+            assertFalse(finalized, "cancelled election finalized");
+            assertEq(total, handler.ghostCancelledTotalVotes(id), "cancelled tally changed");
+        }
+    }
+
+    /// @notice Voting windows only ever move forward from creation.
+    function invariant_votingEndOnlyMovesForward() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            (,,,,, uint256 end,,,,) = handler.voting().getElection(id);
+            assertGe(end, handler.ghostCreatedEnd(id), "voting end moved earlier");
+            assertEq(end, handler.electionVotingEnd(id), "on-chain end != ghost end");
+        }
     }
 }
