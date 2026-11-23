@@ -31,8 +31,10 @@ interface IVerifier {
     ///   Implementations must return false — not revert — for a
     ///   well-formed proof that simply does not verify, so callers can
     ///   turn a bad proof into a clean `InvalidProof` revert.
+    /// @dev Declared without `view` so test doubles may record the calls
+    ///   they receive; real verifiers (Groth16Verifier) implement it as
+    ///   `view`.
     function verifyProof(uint256[2] calldata a, uint256[2][2] calldata b, uint256[2] calldata c, uint256[] calldata input)
         external
-        view
         returns (bool valid);
 }
