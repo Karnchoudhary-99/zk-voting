@@ -10,6 +10,10 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
       - run: forge build
       - run: forge test
+      # ExportResultsTest writes exports/election-1-*.json from a real
+      # on-chain election; audit them with the same command an auditor
+      # runs, so export/audit drift goes red here.
+      - run: python3 tools/voter_tool.py audit-results --results exports/election-1-results.json --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json --election-id 1
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

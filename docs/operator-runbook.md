@@ -80,11 +80,23 @@ go to the earliest-listed choice. Publish the tally alongside the
 `BallotCast` events so anyone can audit it:
 
 ```sh
-python3 tools/voter_tool.py audit --ballots ballots.json --choices <n>
+ZK_VOTING=<deployed address> ELECTION_ID=<id> \
+  forge script script/ExportResults.s.sol --rpc-url <url>
+# collect BallotCast events into exports/election-<id>-ballots.json
+python3 tools/voter_tool.py audit-results \
+  --results exports/election-<id>-results.json \
+  --ballots exports/election-<id>-ballots.json \
+  --voters <voter-set.json> --election-id <id>
 ```
 
-The audit recomputes the tally and flags duplicate nullifiers and
-out-of-range choices — both must be absent.
+The audit recomputes the tally from the ballots and checks it against
+the exported on-chain result, the voter root against the voter set,
+and every ballot's nullifier against a registered voter (8 checks,
+exit non-zero on any failure). A failed audit does not say which side
+is wrong — the export, the ballot list, or the voter set — only that
+they disagree: stop, find the mismatch, and do not publish until it
+passes. The quick tally-only check (`audit --ballots ballots.json
+--choices <n>`) still works for a fast recompute without the export.
 
 ## Incidents
 
