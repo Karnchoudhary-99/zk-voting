@@ -44,7 +44,7 @@ __all__ = [
     "generate_voter_set",
     "save_voter_set",
     "load_voter_set",
-    # "audit_ballots" joins this list with the tally-audit feature.
+    "audit_ballots",
 ]
 
 # ---------------------------------------------------------------------------
@@ -298,6 +298,47 @@ def load_voter_set(path: str) -> list[dict]:
     return voters
 
 
+
+# ---------------------------------------------------------------------------
+# Offline tally audit
+# ---------------------------------------------------------------------------
+
+def audit_ballots(ballots: list[dict], choice_count: int) -> dict:
+    """Recompute an election tally from a ballot list, off-chain.
+
+    ``ballots`` is a list of ``{"nullifier": "0x...", "choice": int}``
+    (e.g. collected from ``BallotCast`` events). The audit recomputes
+    the tallies, names the winner (ties go to the earliest choice, like
+    ``ZkVoting.finalize``), and flags the two things that must never
+    happen on-chain: a nullifier appearing twice, and a choice outside
+    the election's range. ``valid`` is False when either is found.
+    """
+    if choice_count < 1:
+        raise ValueError("choice_count must be at least 1")
+    tallies = [0] * choice_count
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    invalid_choices: list[int] = []
+    for ballot in ballots:
+        nullifier = ballot["nullifier"]
+        choice = ballot["choice"]
+        if nullifier in seen and nullifier not in duplicates:
+            duplicates.append(nullifier)
+        seen.add(nullifier)
+        if not 0 <= choice < choice_count:
+            invalid_choices.append(choice)
+            continue
+        tallies[choice] += 1
+    winner = max(range(choice_count), key=lambda c: (tallies[c], -c))
+    return {
+        "tallies": tallies,
+        "total_votes": sum(tallies),
+        "winning_choice": winner,
+        "duplicate_nullifiers": duplicates,
+        "invalid_choices": invalid_choices,
+        "valid": not duplicates and not invalid_choices,
+    }
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -347,6 +388,10 @@ def main(argv: list[str] | None = None) -> int:
     proof.add_argument("--voters", required=True)
     proof.add_argument("--index", type=int, required=True)
 
+    audit = sub.add_parser("audit", help="recompute a tally from a ballot list and check it")
+    audit.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    audit.add_argument("--choices", type=int, required=True)
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -369,6 +414,12 @@ def main(argv: list[str] | None = None) -> int:
             leaves = voter_commitments(voters)
             print(json.dumps({"leaf": _hex(leaves[args.index]),
                               "proof": [_hex(p) for p in merkle_proof(leaves, args.index)]}))
+        elif args.command == "audit":
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            result = audit_ballots(ballot_list, args.choices)
+            print(json.dumps(result, indent=2))
+            return 0 if result["valid"] else 1
         elif args.command == "verify":
             siblings = [_parse_hex(p.strip()) for p in args.proof.split(",") if p.strip()]
             valid = verify_proof(_parse_hex(args.root), _parse_hex(args.leaf), siblings)
