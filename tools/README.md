@@ -1,0 +1,64 @@
+# Off-chain voter tooling
+
+`voter_tool.py` is the election authority's off-chain companion to the
+contracts: it builds voter sets, Merkle roots and proofs, and audits
+tallies — using exactly the same computations as `src/Identity.sol`
+and `src/Merkle.sol`. It is dependency-free pure Python 3 (its Keccak-256
+is implemented in the file, because the stdlib only ships NIST SHA-3,
+which differs from Keccak).
+
+## End-to-end: run an election's voter setup
+
+```sh
+# 1. Generate 5 voter identities (seeded => reproducible, for a demo;
+#    omit --seed for real randomness).
+python3 tools/voter_tool.py gen-identities --count 5 --seed 42 --out voters.json
+
+# 2. Compute the voter root and pass it to ZkVoting.createElection.
+python3 tools/voter_tool.py root --voters voters.json
+
+# 3. Cross-check that root with the on-chain library before creating
+#    the election (no node needed — pure computation).
+forge script script/ExportRoot.s.sol --tc ExportRoot --sig "run(string)" voters.json
+
+# 4. Hand each voter their membership proof (index = their position in
+#    the file); the voter needs it for the ZK circuit's private inputs.
+python3 tools/voter_tool.py proof --voters voters.json --index 0
+
+# 5. After the election, audit the tally from the BallotCast events:
+#    ballots.json is {"ballots": [{"nullifier": "0x...", "choice": 0}]}.
+python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
+```
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `gen-identities --count N [--seed S] --out FILE` | Generate N voter identities and save them as JSON. |
+| `commitment --secret X --nullifier-secret Y` | `keccak256(abi.encode(secret, nullifierSecret))`. |
+| `nullifier --nullifier-secret X --election-id N` | `keccak256(abi.encode(nullifierSecret, electionId))`. |
+| `root --voters FILE` | Merkle root of the file's commitments, in order. |
+| `proof --voters FILE --index I` | Membership proof for voter `I` (JSON: leaf + proof). |
+| `verify --root R --leaf L --proof P1,P2,...` | Check a proof; exits 1 when invalid. |
+| `audit --ballots FILE --choices N` | Recompute a tally; flags duplicate nullifiers and out-of-range choices; exits 1 when invalid. |
+
+## Voter-set file format
+
+```json
+{"count": 5, "voters": [{"secret": "0x...", "nullifier_secret": "0x...", "commitment": "0x..."}]}
+```
+
+**The file holds live voting secrets.** Anyone holding it can vote as
+any of these identities, so it is the authority's working file — never
+publish it, never commit it with real secrets. The fixtures in
+`tools/fixtures/` use a fixed seed and exist only for tests and demos.
+
+## How it stays in sync with the contracts
+
+* `tools/test_voter_tool.py` pins the Python code to on-chain
+  known-answer vectors (the fixed secrets from `test/ZkVoting.t.sol`).
+* `test/OffchainTooling.t.sol` reads the tool-generated fixtures and
+  verifies commitments, root and proofs with the on-chain libraries.
+* `script/ExportRoot.s.sol` recomputes any voter set's root on-chain.
+
+If the tool and the contracts ever drift, one of those three goes red.
