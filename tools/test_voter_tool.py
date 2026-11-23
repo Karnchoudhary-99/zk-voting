@@ -1,0 +1,172 @@
+"""Unit tests for tools/voter_tool.py.
+
+Known-answer vectors come from the on-chain values: the commitment /
+nullifier / root vectors are the same fixed secrets used by
+test/ZkVoting.t.sol (verified with `cast keccak` and a Foundry run),
+so these tests pin the Python tool to the contracts.
+
+Run: python3 -m pytest tools/test_voter_tool.py -q
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from voter_tool import (  # noqa: E402
+    audit_ballots,
+    compute_commitment,
+    compute_nullifier,
+    generate_voter_set,
+    keccak256,
+    load_voter_set,
+    merkle_proof,
+    merkle_root,
+    save_voter_set,
+    verify_proof,
+    voter_commitments,
+)
+
+# Fixed secrets from test/ZkVoting.t.sol's setUp.
+SECRETS = [(0xA11CE, 0xB001), (0xB0B5, 0xB002), (0xCAFE, 0xB003)]
+COMMITMENTS = [
+    bytes.fromhex("6ea304d6a32f6c5aa6ecd3992a3222eed50c246383d57f3cb9ea039f5ce3ef10"),
+    bytes.fromhex("c311ff32ef9c6d1a5428e993b4a1bebd3e6be3f68df6e0e66d04fb734ab79932"),
+    bytes.fromhex("b74b002f9bfa03b3e22fa4b898516901e45ace9d3d7b2def7bd18c5aebe9156e"),
+]
+NULLIFIERS_ELECTION_1 = [
+    bytes.fromhex("a516d19abb3711d728d77f24f37d8634df285a31ac676f7e744ca9a00f222660"),
+    bytes.fromhex("3a1c5baca2e9b3fbe15bb68b51caa324fbb5458688c2aaeb5efe8c86bf856dfd"),
+    bytes.fromhex("5c26c8450e42b4729904ca67437e6acd73a6ee64a73758346171c3e7f66f927d"),
+]
+ROOT_3 = bytes.fromhex("94d55511e2cd01446dc134fc93c756e30ad45ca03e67b29b32fbcc9b5f5ae229")
+
+
+def test_keccak256_vectors():
+    assert keccak256(b"").hex() == "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
+    assert keccak256(b"abc").hex() == "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"
+    # keccak256 is NOT NIST SHA-3: same input, different digest.
+    import hashlib
+
+    assert keccak256(b"abc") != hashlib.sha3_256(b"abc").digest()
+
+
+def test_commitment_matches_on_chain_values():
+    for (secret, nullifier_secret), expected in zip(SECRETS, COMMITMENTS):
+        assert compute_commitment(secret, nullifier_secret) == expected
+
+
+def test_nullifier_matches_on_chain_values():
+    for (_, nullifier_secret), expected in zip(SECRETS, NULLIFIERS_ELECTION_1):
+        assert compute_nullifier(nullifier_secret, 1) == expected
+    # Same identity, different election -> different nullifier (unlinkable).
+    assert compute_nullifier(0xB001, 2).hex() == "0382992a758d752a2bc1f2168168d2d48b5f6de063f50996fd1597e181b085e1"
+    assert compute_nullifier(0xB001, 2) != compute_nullifier(0xB001, 1)
+
+
+def test_merkle_root_matches_on_chain_value():
+    assert merkle_root(COMMITMENTS) == ROOT_3
+    assert merkle_root([]) == bytes(32)
+    assert merkle_root([COMMITMENTS[0]]) == COMMITMENTS[0]
+
+
+def test_merkle_proofs_verify_and_tampering_fails():
+    for i, leaf in enumerate(COMMITMENTS):
+        proof = merkle_proof(COMMITMENTS, i)
+        assert verify_proof(ROOT_3, leaf, proof)
+        tampered = list(proof)
+        tampered[0] = bytes(32)
+        assert not verify_proof(ROOT_3, leaf, tampered)
+    with pytest.raises(IndexError):
+        merkle_proof(COMMITMENTS, 3)
+
+
+def test_voter_set_generation_is_reproducible_and_round_trips(tmp_path):
+    first = generate_voter_set(5, seed=42)
+    assert generate_voter_set(5, seed=42) == first
+    assert generate_voter_set(5, seed=43) != first
+    path = tmp_path / "voters.json"
+    save_voter_set(str(path), first)
+    assert load_voter_set(str(path)) == first
+    assert merkle_root(voter_commitments(first)) == merkle_root(voter_commitments(load_voter_set(str(path))))
+
+
+def test_load_voter_set_rejects_mismatched_commitment(tmp_path):
+    voters = generate_voter_set(2, seed=1)
+    voters[0]["commitment"] = "0x" + "00" * 32
+    path = tmp_path / "bad.json"
+    save_voter_set(str(path), voters)
+    with pytest.raises(ValueError, match="does not match"):
+        load_voter_set(str(path))
+
+
+def test_audit_ballots_clean_tally_and_tie_goes_to_earliest():
+    result = audit_ballots(
+        [
+            {"nullifier": "0xaa", "choice": 0},
+            {"nullifier": "0xbb", "choice": 1},
+            {"nullifier": "0xcc", "choice": 0},
+        ],
+        2,
+    )
+    assert result == {
+        "tallies": [2, 1],
+        "total_votes": 3,
+        "winning_choice": 0,
+        "duplicate_nullifiers": [],
+        "invalid_choices": [],
+        "valid": True,
+    }
+    tie = audit_ballots([{"nullifier": "0xaa", "choice": 0}, {"nullifier": "0xbb", "choice": 1}], 2)
+    assert tie["winning_choice"] == 0
+
+
+def test_audit_ballots_flags_duplicates_and_bad_choices():
+    result = audit_ballots(
+        [
+            {"nullifier": "0xaa", "choice": 0},
+            {"nullifier": "0xaa", "choice": 1},
+            {"nullifier": "0xdd", "choice": 5},
+        ],
+        2,
+    )
+    assert result["valid"] is False
+    assert result["duplicate_nullifiers"] == ["0xaa"]
+    assert result["invalid_choices"] == [5]
+
+
+def _run_cli(*args, cwd):
+    return subprocess.run(
+        [sys.executable, "tools/voter_tool.py", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_cli_end_to_end(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    voters_file = tmp_path / "voters.json"
+    gen = _run_cli("gen-identities", "--count", "4", "--seed", "9", "--out", str(voters_file), cwd=repo)
+    assert gen.returncode == 0, gen.stderr
+    root = _run_cli("root", "--voters", str(voters_file), cwd=repo)
+    assert root.returncode == 0, root.stderr
+    assert root.stdout.strip().startswith("0x") and len(root.stdout.strip()) == 66
+    proof = _run_cli("proof", "--voters", str(voters_file), "--index", "2", cwd=repo)
+    assert proof.returncode == 0, proof.stderr
+    proof_data = json.loads(proof.stdout)
+    verify = _run_cli(
+        "verify", "--root", root.stdout.strip(), "--leaf", proof_data["leaf"],
+        "--proof", ",".join(proof_data["proof"]), cwd=repo,
+    )
+    assert verify.returncode == 0 and verify.stdout.strip() == "valid"
+    bad = _run_cli(
+        "verify", "--root", root.stdout.strip(), "--leaf", proof_data["leaf"],
+        "--proof", "0x" + "00" * 32, cwd=repo,
+    )
+    assert bad.returncode == 1 and bad.stdout.strip() == "INVALID"
