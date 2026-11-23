@@ -156,9 +156,10 @@ contract ZkVotingHandler is Test {
     function createElection(uint256 seed) public {
         if (registeredList.length == 0) return;
         uint256 choiceCount = 2 + (seed % 3);
+        string[4] memory names = ["Choice A", "Choice B", "Choice C", "Choice D"];
         string[] memory choices = new string[](choiceCount);
         for (uint256 i = 0; i < choiceCount; ++i) {
-            choices[i] = string(abi.encodePacked("Choice ", bytes1(uint8(65 + i))));
+            choices[i] = names[i];
         }
         bytes32 root = Merkle.computeRoot(_registeredMemory());
         uint256 start = block.timestamp;
