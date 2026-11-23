@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+import {Ownable} from "./Ownable.sol";
+import {IVerifier} from "./IVerifier.sol";
+import {NullifierRegistry} from "./NullifierRegistry.sol";
+
+/// @title ZkVoting — election lifecycle for private on-chain voting
+/// @notice The election authority (owner) creates elections and registers
+///   voters; anyone may cast a ballot during the voting window by
+///   presenting a zero-knowledge proof, and anyone may read the tally
+///   once the election is finalized.
+///
+///   A ballot is (nullifier, choice, proof). The proof is verified
+///   against the public inputs [voterRoot, nullifier, electionId, choice]
+///   (see `IVerifier`): it shows the voter knows the secrets for a
+///   commitment inside the election's voter root, that the nullifier is
+///   derived from those secrets and this election, and that the vote is
+///   for the stated choice — without revealing which commitment voted.
+///   The nullifier is then spent in the `NullifierRegistry`, so a second
+///   ballot from the same identity reuses the nullifier and reverts.
+///
+///   The voter root is a Merkle root over the registered identity
+///   commitments (see `Merkle.computeRoot`), snapshotted when the
+///   election is created. Registrations after that snapshot do not
+///   change the election's root: an election's voter set is fixed at
+///   creation, which is what makes the tally auditable.
+///
+///   Time model: `registrationDeadline` is when registration for the
+///   election closes, `votingStart`/`votingEnd` bound the ballot window,
+///   and `finalize` may only run after `votingEnd`. The authority calls
+///   `finalize` once; after that the results are immutable.
+contract ZkVoting is Ownable {
+    /// @notice Minimum number of choices in an election.
+    uint256 public constant MIN_CHOICES = 2;
+
+    /// @notice Maximum number of choices in an election.
+    uint256 public constant MAX_CHOICES = 16;
+
+    struct Election {
+        string title;
+        string[] choices;
+        bytes32 voterRoot;
+        uint256 registrationDeadline;
+        uint256 votingStart;
+        uint256 votingEnd;
+        bool finalized;
+        uint256[] tallies;
+        uint256 totalVotes;
+    }
+
+    IVerifier public verifier;
+    NullifierRegistry public nullifierRegistry;
+
+    mapping(uint256 => Election) private _elections;
+    uint256 private _nextElectionId = 1;
+
+    event ElectionCreated(
+        uint256 indexed electionId, string title, bytes32 voterRoot, uint256 votingStart, uint256 votingEnd
+    );
+    event BallotCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 choice);
+    event ElectionFinalized(uint256 indexed electionId, uint256 winningChoice, uint256 winningVotes);
+    event VerifierUpdated(address indexed verifier);
+
+    error InvalidChoiceCount(uint256 count);
+    error ZeroVoterRoot();
+    error InvalidWindow();
+    error ElectionNotFound(uint256 electionId);
+    error VotingNotOpen(uint256 electionId);
+    error VotingClosed(uint256 electionId);
+    error InvalidChoice(uint256 choice);
+    error ZeroNullifier();
+    error InvalidProof(uint256 electionId);
+    error AlreadyFinalized(uint256 electionId);
+    error VotingNotEnded(uint256 electionId);
+
+    constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
+        if (address(verifier_) == address(0) || address(nullifierRegistry_) == address(0)) revert ZeroAddress();
+        verifier = verifier_;
+        nullifierRegistry = nullifierRegistry_;
+    }
+
+    /// @notice Create an election with a snapshotted voter root.
+    /// @dev The voter root must already cover every voter allowed in
+    ///   this election; registrations after creation do not affect it.
+    function createElection(
+        string calldata title,
+        string[] calldata choices,
+        bytes32 voterRoot,
+        uint256 registrationDeadline,
+        uint256 votingStart,
+        uint256 votingEnd
+    ) external onlyOwner returns (uint256 electionId) {
+        if (choices.length < MIN_CHOICES || choices.length > MAX_CHOICES) {
+            revert InvalidChoiceCount(choices.length);
+        }
+        if (voterRoot == bytes32(0)) revert ZeroVoterRoot();
+        if (registrationDeadline > votingStart || votingStart >= votingEnd || votingEnd <= block.timestamp) {
+            revert InvalidWindow();
+        }
+        electionId = _nextElectionId;
+        unchecked {
+            ++_nextElectionId;
+        }
+        Election storage election = _elections[electionId];
+        election.title = title;
+        for (uint256 i = 0; i < choices.length; ++i) {
+            election.choices.push(choices[i]);
+        }
+        election.voterRoot = voterRoot;
+        election.registrationDeadline = registrationDeadline;
+        election.votingStart = votingStart;
+        election.votingEnd = votingEnd;
+        election.tallies = new uint256[](choices.length);
+        emit ElectionCreated(electionId, title, voterRoot, votingStart, votingEnd);
+    }
+
+    /// @notice Cast a ballot during the voting window.
+    /// @dev Verifies the ZK proof first, then spends the nullifier —
+    ///   a double vote reverts in the registry. The choice is part of
+    ///   the public inputs, so the proof binds the ballot to the choice.
+    function castVote(
+        uint256 electionId,
+        bytes32 nullifier,
+        uint256 choice,
+        uint256[2] calldata proofA,
+        uint256[2][2] calldata proofB,
+        uint256[2] calldata proofC
+    ) external {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
+        if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
+        if (choice >= election.choices.length) revert InvalidChoice(choice);
+        if (nullifier == bytes32(0)) revert ZeroNullifier();
+
+        uint256[] memory input = new uint256[](4);
+        input[0] = uint256(election.voterRoot);
+        input[1] = uint256(nullifier);
+        input[2] = electionId;
+        input[3] = choice;
+        if (!verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
+
+        nullifierRegistry.spendNullifier(electionId, nullifier);
+        unchecked {
+            ++election.tallies[choice];
+            ++election.totalVotes;
+        }
+        emit BallotCast(electionId, nullifier, choice);
+    }
+
+    /// @notice Finalize an election after its voting window has ended.
+    /// @dev Finalization is one-way: results become immutable. The
+    ///   winner is the first choice with the highest tally (ties go to
+    ///   the earliest-listed choice).
+    function finalize(uint256 electionId) external onlyOwner {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.finalized) revert AlreadyFinalized(electionId);
+        if (block.timestamp < election.votingEnd) revert VotingNotEnded(electionId);
+        election.finalized = true;
+        uint256 winner = _winningChoice(election);
+        emit ElectionFinalized(electionId, winner, election.tallies[winner]);
+    }
+
+    /// @notice Point the voting contract at a new proof verifier.
+    /// @dev Used to swap the placeholder verifier for the real
+    ///   Groth16 verifier once the circuit's trusted-setup key exists.
+    function setVerifier(IVerifier verifier_) external onlyOwner {
+        if (address(verifier_) == address(0)) revert ZeroAddress();
+        verifier = verifier_;
+        emit VerifierUpdated(address(verifier_));
+    }
+
+    /// @notice Number of elections created so far.
+    function electionCount() external view returns (uint256) {
+        return _nextElectionId - 1;
+    }
+
+    /// @notice Full details of one election.
+    function getElection(uint256 electionId)
+        external
+        view
+        returns (
+            string memory title,
+            string[] memory choices,
+            bytes32 voterRoot,
+            uint256 registrationDeadline,
+            uint256 votingStart,
+            uint256 votingEnd,
+            bool finalized,
+            uint256[] memory tallies,
+            uint256 totalVotes
+        )
+    {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        return (
+            election.title,
+            election.choices,
+            election.voterRoot,
+            election.registrationDeadline,
+            election.votingStart,
+            election.votingEnd,
+            election.finalized,
+            election.tallies,
+            election.totalVotes
+        );
+    }
+
+    /// @notice The tally of one election, plus its winner.
+    /// @dev The winner is meaningful only after finalization; before
+    ///   that it is the current leader.
+    function results(uint256 electionId)
+        external
+        view
+        returns (uint256[] memory tallies, uint256 totalVotes, uint256 winningChoice, bool finalized)
+    {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        return (election.tallies, election.totalVotes, _winningChoice(election), election.finalized);
+    }
+
+    /// @notice First choice with the highest tally (ties -> earliest).
+    function _winningChoice(Election storage election) internal view returns (uint256 winner) {
+        uint256 best = 0;
+        for (uint256 i = 1; i < election.tallies.length; ++i) {
+            if (election.tallies[i] > election.tallies[best]) best = i;
+        }
+        return best;
+    }
+}
