@@ -296,3 +296,89 @@ def load_voter_set(path: str) -> list[dict]:
         ):
             raise ValueError("%s: commitment does not match its secrets" % path)
     return voters
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def _hex(value: bytes) -> str:
+    return "0x" + value.hex()
+
+
+def _parse_hex(text: str) -> bytes:
+    if not text.startswith("0x"):
+        raise ValueError("expected a 0x-prefixed hex value, got %r" % text)
+    return bytes.fromhex(text[2:])
+
+
+def _parse_u256(text: str) -> int:
+    value = int(text, 0)
+    if not 0 <= value < (1 << 256):
+        raise ValueError("%r is not a uint256" % text)
+    return value
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; see the module docstring for examples."""
+    parser = argparse.ArgumentParser(
+        prog="voter_tool.py",
+        description="Off-chain voter tooling for ZK Voting (commitments, roots, proofs, audits).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    gen = sub.add_parser("gen-identities", help="generate a voter set and save it as JSON")
+    gen.add_argument("--count", type=int, required=True)
+    gen.add_argument("--seed", type=int, default=None, help="reproducible set when given")
+    gen.add_argument("--out", required=True)
+
+    commitment = sub.add_parser("commitment", help="compute an identity commitment")
+    commitment.add_argument("--secret", required=True)
+    commitment.add_argument("--nullifier-secret", required=True)
+
+    nullifier = sub.add_parser("nullifier", help="compute a ballot nullifier")
+    nullifier.add_argument("--nullifier-secret", required=True)
+    nullifier.add_argument("--election-id", type=int, required=True)
+
+    root = sub.add_parser("root", help="compute the Merkle root of a voter set")
+    root.add_argument("--voters", required=True)
+
+    proof = sub.add_parser("proof", help="compute a membership proof for one voter")
+    proof.add_argument("--voters", required=True)
+    proof.add_argument("--index", type=int, required=True)
+
+    verify = sub.add_parser("verify", help="verify a membership proof against a root")
+    verify.add_argument("--root", required=True)
+    verify.add_argument("--leaf", required=True)
+    verify.add_argument("--proof", required=True, help="comma-separated 0x hex siblings")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "gen-identities":
+            voters = generate_voter_set(args.count, seed=args.seed)
+            save_voter_set(args.out, voters)
+            print("wrote %d voters to %s" % (len(voters), args.out))
+        elif args.command == "commitment":
+            print(_hex(compute_commitment(_parse_u256(args.secret), _parse_u256(args.nullifier_secret))))
+        elif args.command == "nullifier":
+            print(_hex(compute_nullifier(_parse_u256(args.nullifier_secret), args.election_id)))
+        elif args.command == "root":
+            print(_hex(merkle_root(voter_commitments(load_voter_set(args.voters)))))
+        elif args.command == "proof":
+            voters = load_voter_set(args.voters)
+            leaves = voter_commitments(voters)
+            print(json.dumps({"leaf": _hex(leaves[args.index]),
+                              "proof": [_hex(p) for p in merkle_proof(leaves, args.index)]}))
+        elif args.command == "verify":
+            siblings = [_parse_hex(p.strip()) for p in args.proof.split(",") if p.strip()]
+            valid = verify_proof(_parse_hex(args.root), _parse_hex(args.leaf), siblings)
+            print("valid" if valid else "INVALID")
+            return 0 if valid else 1
+    except (ValueError, IndexError, FileNotFoundError, json.JSONDecodeError) as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
