@@ -1,0 +1,97 @@
+# Operator runbook — running an election
+
+Step-by-step for the election authority (the contract owner). Every
+step names the tool that does it; the demo script
+(`script/Demo.s.sol`) runs the whole flow locally if you want to
+rehearse it first.
+
+## 0. Deploy
+
+```sh
+forge script script/Deploy.s.sol --broadcast --rpc-url <url>
+```
+
+This deploys `VoterRegistry`, `NullifierRegistry`, the verifier and
+`ZkVoting`, and transfers nullifier-registry ownership to `ZkVoting`
+(only the voting contract can spend nullifiers). Record the deployed
+addresses — every later step needs the `ZkVoting` address.
+
+## 1. Register voters
+
+Generate the voter set off-chain and register the commitments:
+
+```sh
+python3 tools/voter_tool.py gen-identities --count 50 --out voters.json
+```
+
+Register the commitments with `VoterRegistry` (batch register — see
+`VoterRegistry.register` / `registerBatch` in `src/VoterRegistry.sol`).
+Keep `voters.json` private: it holds the secrets that let each voter
+vote. Distribute each voter their own `secret` + `nullifier_secret`
+over a private channel, never on-chain.
+
+## 2. Build and cross-check the voter root
+
+```sh
+python3 tools/voter_tool.py root --voters voters.json
+forge script script/ExportRoot.s.sol --tc ExportRoot --sig "run(string)" voters.json
+```
+
+The two roots must match. If they do not, stop — the tool and the
+contracts disagree, and an election created with the wrong root
+admits nobody. (The mismatch would also be caught by
+`test/OffchainTooling.t.sol`, which pins the tool to the contracts.)
+
+## 3. Create the election
+
+Call `ZkVoting.createElection` with the title, choices (2–16), the
+root, and the window (`registrationDeadline <= votingStart <
+votingEnd`, end in the future). The voter set is snapshotted at this
+point: registrations after creation do not change the election's
+root. Note the returned election id.
+
+## 4. Voting opens
+
+Voters cast ballots with `castVote(electionId, nullifier, choice,
+proof...)`. The nullifier comes from
+`python3 tools/voter_tool.py nullifier --nullifier-secret <s>
+--election-id <id>`; the proof is produced by the ZK circuit (not in
+this repo — see `docs/threat-model.md` on the placeholder verifier
+key). A second ballot from the same identity reuses the nullifier
+and reverts.
+
+## 5. During voting
+
+- **Low turnout:** `extendVotingWindow(electionId, newEnd)` moves the
+  end later (owner-only, forward-only, only while voting is open).
+- **Something is wrong** (wrong root, wrong choices, wrong window):
+  `cancelElection(electionId)` stops the election. It is one-way —
+  no further ballots, no finalize. Announce the cancellation and
+  start over at step 3 with a new election id.
+- **Nothing else to do.** The authority cannot see who voted, change
+  a tally, or end voting early — `finalize` only works after
+  `votingEnd`.
+
+## 6. Finalize and publish results
+
+After `votingEnd`, call `finalize(electionId)`, then read
+`results(electionId)` (tallies, total, winner, finalized flag). Ties
+go to the earliest-listed choice. Publish the tally alongside the
+`BallotCast` events so anyone can audit it:
+
+```sh
+python3 tools/voter_tool.py audit --ballots ballots.json --choices <n>
+```
+
+The audit recomputes the tally and flags duplicate nullifiers and
+out-of-range choices — both must be absent.
+
+## Incidents
+
+| Situation | Response |
+| --- | --- |
+| Wrong root / choices / window, voting not started | `cancelElection`, create a new election (new id). |
+| Wrong root discovered mid-vote | `cancelElection` — ballots already cast stay in the tally for the record, but the election has no winner. |
+| Turnout too low | `extendVotingWindow` to a later end. |
+| Owner key lost | No recovery: no new elections, no finalize, no cancel. Keep the owner key in a multisig (see `docs/threat-model.md`). |
+| Verifier key compromised | `setVerifier` to a verifier built from a fresh trusted setup. |
