@@ -7,11 +7,13 @@ pragma solidity 0.8.24;
 ///   proves membership of the voter's commitment in this root, so the
 ///   root is the link between the registration set and the ballot proof.
 ///
-///   Pairs are hashed in sorted order (the smaller element first), so
-///   the root does not depend on the order commitments were registered
-///   in — the authority can compute it off-chain from the plain set.
-///   An odd leaf is duplicated to complete the last pair, matching the
-///   standard construction.
+///   Pairs are hashed in sorted order (the smaller element first), so a
+///   membership proof never needs to say whether a sibling sat on the
+///   left or the right — the verifier just sorts each pair. An odd leaf
+///   is duplicated to complete the last pair, matching the standard
+///   construction. The root still depends on the leaves' order (as in
+///   any Merkle tree): the authority must build it from the commitments
+///   in registration order.
 ///
 ///   This is an on-chain helper for tests, tooling and the demo; the
 ///   authority normally computes the root off-chain and passes it to
