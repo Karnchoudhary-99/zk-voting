@@ -45,6 +45,7 @@ contract ZkVoting is Ownable {
         uint256 votingStart;
         uint256 votingEnd;
         bool finalized;
+        bool cancelled;
         uint256[] tallies;
         uint256 totalVotes;
     }
@@ -60,6 +61,8 @@ contract ZkVoting is Ownable {
     );
     event BallotCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 choice);
     event ElectionFinalized(uint256 indexed electionId, uint256 winningChoice, uint256 winningVotes);
+    event ElectionCancelled(uint256 indexed electionId);
+    event VotingWindowExtended(uint256 indexed electionId, uint256 newVotingEnd);
     event VerifierUpdated(address indexed verifier);
 
     error InvalidChoiceCount(uint256 count);
@@ -72,6 +75,9 @@ contract ZkVoting is Ownable {
     error ZeroNullifier();
     error InvalidProof(uint256 electionId);
     error AlreadyFinalized(uint256 electionId);
+    error AlreadyCancelled(uint256 electionId);
+    error ElectionIsCancelled(uint256 electionId);
+    error InvalidExtension(uint256 electionId);
     error VotingNotEnded(uint256 electionId);
 
     constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
@@ -129,6 +135,7 @@ contract ZkVoting is Ownable {
     ) external {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
         if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
         if (choice >= election.choices.length) revert InvalidChoice(choice);
@@ -156,11 +163,28 @@ contract ZkVoting is Ownable {
     function finalize(uint256 electionId) external onlyOwner {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
         if (election.finalized) revert AlreadyFinalized(electionId);
         if (block.timestamp < election.votingEnd) revert VotingNotEnded(electionId);
         election.finalized = true;
         uint256 winner = _winningChoice(election);
         emit ElectionFinalized(electionId, winner, election.tallies[winner]);
+    }
+
+    /// @notice Cancel an election before it finalizes.
+    /// @dev One-way: a cancelled election accepts no further ballots and
+    ///   can never finalize. Used when an election was created with the
+    ///   wrong voter root, window or choices — cancelling is safer than
+    ///   letting a broken election run to a meaningless result. Ballots
+    ///   already cast stay in the tally for the record, but the election
+    ///   has no winner.
+    function cancelElection(uint256 electionId) external onlyOwner {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.finalized) revert AlreadyFinalized(electionId);
+        if (election.cancelled) revert AlreadyCancelled(electionId);
+        election.cancelled = true;
+        emit ElectionCancelled(electionId);
     }
 
     /// @notice Point the voting contract at a new proof verifier.
@@ -189,6 +213,7 @@ contract ZkVoting is Ownable {
             uint256 votingStart,
             uint256 votingEnd,
             bool finalized,
+            bool cancelled,
             uint256[] memory tallies,
             uint256 totalVotes
         )
@@ -203,6 +228,7 @@ contract ZkVoting is Ownable {
             election.votingStart,
             election.votingEnd,
             election.finalized,
+            election.cancelled,
             election.tallies,
             election.totalVotes
         );

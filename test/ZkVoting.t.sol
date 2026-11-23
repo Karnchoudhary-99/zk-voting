@@ -62,13 +62,14 @@ contract ZkVotingTest is Test {
         uint256 id = _createElection();
         assertEq(id, 1);
         assertEq(voting.electionCount(), 1);
-        (string memory title, string[] memory choices, bytes32 root,,,, bool finalized, uint256[] memory tallies, uint256 total) =
+        (string memory title, string[] memory choices, bytes32 root,,,, bool finalized, bool cancelled, uint256[] memory tallies, uint256 total) =
             voting.getElection(id);
         assertEq(title, "Best Mars Rover");
         assertEq(choices.length, 2);
         assertEq(choices[0], "Red Rover");
         assertEq(root, voterRoot);
         assertFalse(finalized);
+        assertFalse(cancelled);
         assertEq(tallies.length, 2);
         assertEq(total, 0);
     }

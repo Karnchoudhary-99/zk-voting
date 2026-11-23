@@ -89,7 +89,7 @@ contract ZkVotingInvariantsTest is Test {
         for (uint256 id = 1; id <= elections; ++id) {
             bytes32[] memory voters = handler.electionVoterList(id);
             bytes32 expected = Merkle.computeRoot(voters);
-            (, , bytes32 root, , , , , , ) = handler.voting().getElection(id);
+            (, , bytes32 root, , , , , , , ) = handler.voting().getElection(id);
             assertEq(root, expected, "voter root != creation snapshot root");
         }
     }
