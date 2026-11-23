@@ -23,10 +23,7 @@ library ResultsJson {
         (
             string memory title,
             string[] memory choices,
-            bytes32 voterRoot,
-            ,
-            ,
-            ,
+            bytes32 voterRoot,,,,
             bool finalized,
             bool cancelled,
             uint256[] memory tallies,
@@ -35,11 +32,7 @@ library ResultsJson {
         (,, uint256 winningChoice,) = voting.results(electionId);
 
         string memory json = string.concat(
-            "{\"election_id\":",
-            _uintToString(electionId),
-            ",\"title\":\"",
-            _escapeJson(title),
-            "\",\"choices\":["
+            "{\"election_id\":", _uintToString(electionId), ",\"title\":\"", _escapeJson(title), "\",\"choices\":["
         );
         for (uint256 i = 0; i < choices.length; ++i) {
             if (i > 0) json = string.concat(json, ",");
