@@ -17,6 +17,7 @@ a counter.
 - [x] Invariant fuzz tests + gas report
 - [x] Off-chain voter tooling (Python: commitments, roots, proofs, tally audit)
 - [x] Election administration (cancel, extend window, threat model, runbook)
+- [x] Independent results audit (export script + 8-check audit vs ballots and voter set)
 - [ ] Self-review checklist, then public
 
 ## Design
@@ -103,8 +104,10 @@ imaginary-first, real-second).
   Merkle roots and proofs (`Merkle.sol`), seeded voter-set generation,
   a CLI (`gen-identities`, `commitment`, `nullifier`, `root`, `proof`,
   `verify`), and an offline tally audit from ballot lists (flags
-  duplicate nullifiers and out-of-range choices). See
-  `tools/README.md` for the worked end-to-end example.
+  duplicate nullifiers and out-of-range choices), plus
+  `audit-results`, which checks an exported election against its
+  ballots and voter set (see below). See `tools/README.md` for the
+  worked end-to-end example.
 - `script/ExportRoot.s.sol` — recompute any voter set's root with the
   on-chain Merkle library before creating the election, so a
   tool/contract mismatch is caught early.
@@ -112,6 +115,44 @@ imaginary-first, real-second).
   verified on-chain (commitments match secrets, root matches the
   library, proofs verify). `tools/test_voter_tool.py` pins the Python
   code to on-chain known-answer vectors; CI runs both suites.
+
+## Independent results audit (done)
+
+Anyone can check a published result without trusting the authority:
+
+1. Export the on-chain result: `ZK_VOTING=0x... ELECTION_ID=1 forge
+   script script/ExportResults.s.sol --rpc-url <url>` writes
+   `exports/election-1-results.json` (built by
+   `script/ResultsJson.sol` from live `getElection`/`results` reads).
+2. Collect the ballots from the `BallotCast` event log into
+   `exports/election-1-ballots.json`
+   (`{"ballots": [{"nullifier": "0x...", "choice": 0}]}`).
+3. Run the audit:
+
+```bash
+python3 tools/voter_tool.py audit-results \
+  --results exports/election-1-results.json \
+  --ballots exports/election-1-ballots.json \
+  --voters tools/fixtures/voter-set.json --election-id 1
+```
+
+It checks 8 things and exits non-zero if any fails: the exported
+tallies/total/winner recompute from the ballots, the election is
+finalized and not cancelled, no duplicate nullifiers, no out-of-range
+choices, the exported voter root is the Merkle root of the voter set,
+and every ballot's nullifier derives from a registered voter's
+nullifier secret for this election — so a phantom ballot from outside
+the voter set fails the audit even when its tally adds up.
+`test/ExportResults.t.sol` runs a real election and writes both export
+files, and CI audits them with the same command above.
+
+Each voter can also check their own ballot was counted: `receipt
+--nullifier-secret <yours> --election-id 1 --choice 0` prints the
+ballot receipt (`keccak256(abi.encode(nullifier, choice,
+electionId))`), and `check-receipt --receipt <it> --ballots
+<ballots.json> --election-id 1` reports `counted` or `NOT FOUND`
+against the published ballot list — without revealing which
+commitment voted.
 
 ## Invariant fuzz tests + gas report (done)
 

@@ -23,6 +23,8 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py root --voters tools/fixtures/voter-set.json
     python3 tools/voter_tool.py proof --voters tools/fixtures/voter-set.json --index 0
     python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
+    python3 tools/voter_tool.py audit-results --results exports/election-1-results.json \\
+        --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json --election-id 1
 """
 
 from __future__ import annotations
@@ -45,6 +47,9 @@ __all__ = [
     "save_voter_set",
     "load_voter_set",
     "audit_ballots",
+    "audit_results",
+    "compute_receipt",
+    "receipt_for_ballot",
 ]
 
 # ---------------------------------------------------------------------------
@@ -162,6 +167,25 @@ def compute_nullifier(nullifier_secret: int, election_id: int) -> bytes:
 def matches_commitment(commitment: bytes, secret: int, nullifier_secret: int) -> bool:
     """Check whether a commitment matches a pair of secrets."""
     return compute_commitment(secret, nullifier_secret) == commitment
+
+
+def compute_receipt(nullifier: bytes, choice: int, election_id: int) -> bytes:
+    """Ballot receipt: ``keccak256(abi.encode(nullifier, choice, electionId))``.
+
+    The receipt is what a voter checks after the election: it is
+    deterministic from the ballot's public fields, so anyone can
+    recompute it from a published ballot — but only the voter who
+    knows the nullifier secret can produce it in the first place.
+    A voter whose receipt is absent from the published ballot list
+    has proof their ballot was not counted, without revealing which
+    commitment voted.
+    """
+    return keccak256(_u256(int.from_bytes(nullifier, "big")) + _u256(choice) + _u256(election_id))
+
+
+def receipt_for_ballot(ballot: dict, election_id: int) -> bytes:
+    """Receipt of one ballot dict (``{"nullifier": "0x...", "choice": int}``)."""
+    return compute_receipt(bytes.fromhex(ballot["nullifier"][2:]), ballot["choice"], election_id)
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +363,63 @@ def audit_ballots(ballots: list[dict], choice_count: int) -> dict:
         "valid": not duplicates and not invalid_choices,
     }
 
+
+def audit_results(results: dict, ballots: list[dict], voters: list[dict], election_id: int) -> dict:
+    """Audit an exported election result against its ballots and voter set.
+
+    ``results`` is the JSON ``script/ExportResults.s.sol`` writes from
+    the chain (election id, title, choices, voter root, tallies, total,
+    winner, finalized/cancelled flags); ``ballots`` is the list collected
+    from ``BallotCast`` events; ``voters`` is the authority's voter set.
+    Checks, each reported by name in ``checks``:
+
+    * the exported tallies / total / winner recompute from the ballots
+      (ties go to the earliest choice, like ``ZkVoting.finalize``);
+    * the election was actually finalized and not cancelled;
+    * no nullifier appears twice and no choice is out of range;
+    * the exported voter root is the Merkle root of the voter set;
+    * every ballot's nullifier derives from a registered voter's
+      nullifier secret for this election — a ballot from outside the
+      voter set (a phantom vote) fails the audit even if its tally
+      adds up.
+
+    ``valid`` is True only when every check passes. A failed audit does
+    not say which side is wrong — the export, the ballot list, or the
+    voter set — only that they disagree, which is exactly what an
+    independent auditor needs to know.
+    """
+    choice_count = len(results["choices"])
+    recomputed = audit_ballots(ballots, choice_count)
+
+    expected_root = merkle_root(voter_commitments(voters))
+    try:
+        exported_root = bytes.fromhex(results["voter_root"][2:])
+    except (KeyError, ValueError, IndexError, AttributeError):
+        exported_root = None
+    allowed_nullifiers = {
+        compute_nullifier(int(v["nullifier_secret"], 16), election_id).hex() for v in voters
+    }
+    unknown_nullifiers = [
+        b["nullifier"] for b in ballots if b["nullifier"][2:].lower() not in allowed_nullifiers
+    ]
+
+    checks = {
+        "tallies_match": recomputed["tallies"] == list(results.get("tallies", [])),
+        "total_matches": recomputed["total_votes"] == results.get("total_votes"),
+        "winner_matches": recomputed["winning_choice"] == results.get("winning_choice"),
+        "finalized": bool(results.get("finalized")) and not bool(results.get("cancelled")),
+        "no_duplicate_nullifiers": not recomputed["duplicate_nullifiers"],
+        "no_invalid_choices": not recomputed["invalid_choices"],
+        "voter_root_matches": exported_root == expected_root,
+        "all_ballots_from_registered_voters": not unknown_nullifiers,
+    }
+    return {
+        "checks": checks,
+        "recomputed": recomputed,
+        "unknown_nullifiers": unknown_nullifiers,
+        "valid": all(checks.values()),
+    }
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -392,10 +473,31 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     audit.add_argument("--choices", type=int, required=True)
 
+    audit_results_p = sub.add_parser(
+        "audit-results",
+        help="audit an exported election result against its ballots and voter set",
+    )
+    audit_results_p.add_argument("--results", required=True, help="JSON file written by script/ExportResults.s.sol")
+    audit_results_p.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    audit_results_p.add_argument("--voters", required=True, help="voter-set JSON file")
+    audit_results_p.add_argument("--election-id", type=int, required=True)
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
     verify.add_argument("--proof", required=True, help="comma-separated 0x hex siblings")
+
+    receipt = sub.add_parser("receipt", help="compute your ballot receipt from your nullifier secret")
+    receipt.add_argument("--nullifier-secret", required=True)
+    receipt.add_argument("--election-id", type=int, required=True)
+    receipt.add_argument("--choice", type=int, required=True)
+
+    check_receipt = sub.add_parser(
+        "check-receipt", help="check whether a receipt appears in a published ballot list"
+    )
+    check_receipt.add_argument("--receipt", required=True, help="0x hex receipt from the receipt command")
+    check_receipt.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    check_receipt.add_argument("--election-id", type=int, required=True)
 
     args = parser.parse_args(argv)
     try:
@@ -420,11 +522,30 @@ def main(argv: list[str] | None = None) -> int:
             result = audit_ballots(ballot_list, args.choices)
             print(json.dumps(result, indent=2))
             return 0 if result["valid"] else 1
+        elif args.command == "audit-results":
+            with open(args.results, encoding="utf-8") as handle:
+                results = json.load(handle)
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            voters = load_voter_set(args.voters)
+            result = audit_results(results, ballot_list, voters, args.election_id)
+            print(json.dumps(result, indent=2))
+            return 0 if result["valid"] else 1
         elif args.command == "verify":
             siblings = [_parse_hex(p.strip()) for p in args.proof.split(",") if p.strip()]
             valid = verify_proof(_parse_hex(args.root), _parse_hex(args.leaf), siblings)
             print("valid" if valid else "INVALID")
             return 0 if valid else 1
+        elif args.command == "receipt":
+            nullifier = compute_nullifier(_parse_u256(args.nullifier_secret), args.election_id)
+            print(_hex(compute_receipt(nullifier, args.choice, args.election_id)))
+        elif args.command == "check-receipt":
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            wanted = _parse_hex(args.receipt)
+            found = any(receipt_for_ballot(b, args.election_id) == wanted for b in ballot_list)
+            print("counted" if found else "NOT FOUND")
+            return 0 if found else 1
     except (ValueError, IndexError, FileNotFoundError, json.JSONDecodeError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
