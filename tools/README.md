@@ -51,6 +51,8 @@ python3 tools/voter_tool.py audit-results \
 | `verify --root R --leaf L --proof P1,P2,...` | Check a proof; exits 1 when invalid. |
 | `audit --ballots FILE --choices N` | Recompute a tally; flags duplicate nullifiers and out-of-range choices; exits 1 when invalid. |
 | `audit-results --results FILE --ballots FILE --voters FILE --election-id N` | Audit an exported on-chain result against its ballots and voter set (8 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters); exits 1 on any failure. |
+| `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. |
+| `check-receipt --receipt R --ballots FILE --election-id N` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. |
 
 ## Voter-set file format
 

@@ -146,6 +146,14 @@ the voter set fails the audit even when its tally adds up.
 `test/ExportResults.t.sol` runs a real election and writes both export
 files, and CI audits them with the same command above.
 
+Each voter can also check their own ballot was counted: `receipt
+--nullifier-secret <yours> --election-id 1 --choice 0` prints the
+ballot receipt (`keccak256(abi.encode(nullifier, choice,
+electionId))`), and `check-receipt --receipt <it> --ballots
+<ballots.json> --election-id 1` reports `counted` or `NOT FOUND`
+against the published ballot list — without revealing which
+commitment voted.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
