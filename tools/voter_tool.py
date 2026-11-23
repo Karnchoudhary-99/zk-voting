@@ -48,6 +48,8 @@ __all__ = [
     "load_voter_set",
     "audit_ballots",
     "audit_results",
+    "compute_receipt",
+    "receipt_for_ballot",
 ]
 
 # ---------------------------------------------------------------------------
@@ -165,6 +167,25 @@ def compute_nullifier(nullifier_secret: int, election_id: int) -> bytes:
 def matches_commitment(commitment: bytes, secret: int, nullifier_secret: int) -> bool:
     """Check whether a commitment matches a pair of secrets."""
     return compute_commitment(secret, nullifier_secret) == commitment
+
+
+def compute_receipt(nullifier: bytes, choice: int, election_id: int) -> bytes:
+    """Ballot receipt: ``keccak256(abi.encode(nullifier, choice, electionId))``.
+
+    The receipt is what a voter checks after the election: it is
+    deterministic from the ballot's public fields, so anyone can
+    recompute it from a published ballot — but only the voter who
+    knows the nullifier secret can produce it in the first place.
+    A voter whose receipt is absent from the published ballot list
+    has proof their ballot was not counted, without revealing which
+    commitment voted.
+    """
+    return keccak256(_u256(int.from_bytes(nullifier, "big")) + _u256(choice) + _u256(election_id))
+
+
+def receipt_for_ballot(ballot: dict, election_id: int) -> bytes:
+    """Receipt of one ballot dict (``{"nullifier": "0x...", "choice": int}``)."""
+    return compute_receipt(bytes.fromhex(ballot["nullifier"][2:]), ballot["choice"], election_id)
 
 
 # ---------------------------------------------------------------------------
@@ -466,6 +487,18 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument("--leaf", required=True)
     verify.add_argument("--proof", required=True, help="comma-separated 0x hex siblings")
 
+    receipt = sub.add_parser("receipt", help="compute your ballot receipt from your nullifier secret")
+    receipt.add_argument("--nullifier-secret", required=True)
+    receipt.add_argument("--election-id", type=int, required=True)
+    receipt.add_argument("--choice", type=int, required=True)
+
+    check_receipt = sub.add_parser(
+        "check-receipt", help="check whether a receipt appears in a published ballot list"
+    )
+    check_receipt.add_argument("--receipt", required=True, help="0x hex receipt from the receipt command")
+    check_receipt.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    check_receipt.add_argument("--election-id", type=int, required=True)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "gen-identities":
@@ -503,6 +536,16 @@ def main(argv: list[str] | None = None) -> int:
             valid = verify_proof(_parse_hex(args.root), _parse_hex(args.leaf), siblings)
             print("valid" if valid else "INVALID")
             return 0 if valid else 1
+        elif args.command == "receipt":
+            nullifier = compute_nullifier(_parse_u256(args.nullifier_secret), args.election_id)
+            print(_hex(compute_receipt(nullifier, args.choice, args.election_id)))
+        elif args.command == "check-receipt":
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            wanted = _parse_hex(args.receipt)
+            found = any(receipt_for_ballot(b, args.election_id) == wanted for b in ballot_list)
+            print("counted" if found else "NOT FOUND")
+            return 0 if found else 1
     except (ValueError, IndexError, FileNotFoundError, json.JSONDecodeError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
