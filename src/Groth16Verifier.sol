@@ -59,17 +59,28 @@ contract Groth16Verifier is IVerifier {
         21888242871839275222246405745257275088548364400416034343698204186575808495617;
 
     VerifyingKey internal _vk;
+    /// @notice The verifying key's IC points, stored separately: Solidity
+    ///   cannot copy a struct containing a dynamic array of structs to
+    ///   storage in one assignment, so the array lives on its own slot.
+    G1Point[] internal _ic;
 
     error InvalidPublicInputLength(uint256 expected, uint256 actual);
     error InvalidPublicInput(uint256 index, uint256 value);
 
     constructor(VerifyingKey memory vk) {
-        _vk = vk;
+        _vk.alpha1 = vk.alpha1;
+        _vk.beta2 = vk.beta2;
+        _vk.gamma2 = vk.gamma2;
+        _vk.delta2 = vk.delta2;
+        uint256 count = vk.ic.length;
+        for (uint256 i = 0; i < count; ++i) {
+            _ic.push(vk.ic[i]);
+        }
     }
 
     /// @notice Number of public inputs this verifying key expects.
     function publicInputsCount() external view returns (uint256) {
-        return _vk.ic.length - 1;
+        return _ic.length - 1;
     }
 
     /// @inheritdoc IVerifier
@@ -78,7 +89,7 @@ contract Groth16Verifier is IVerifier {
         view
         returns (bool valid)
     {
-        uint256 icLength = _vk.ic.length;
+        uint256 icLength = _ic.length;
         if (input.length != icLength - 1) {
             revert InvalidPublicInputLength(icLength - 1, input.length);
         }
@@ -87,9 +98,9 @@ contract Groth16Verifier is IVerifier {
         }
 
         // vk_x = IC[0] + sum(input[i] * IC[i+1]).
-        G1Point memory vkX = _vk.ic[0];
+        G1Point memory vkX = _ic[0];
         for (uint256 i = 0; i < input.length; ++i) {
-            (bool okMul, G1Point memory term) = _scalarMul(_vk.ic[i + 1], input[i]);
+            (bool okMul, G1Point memory term) = _scalarMul(_ic[i + 1], input[i]);
             if (!okMul) return false;
             (bool okAdd, G1Point memory sum) = _add(vkX, term);
             if (!okAdd) return false;
@@ -98,16 +109,17 @@ contract Groth16Verifier is IVerifier {
 
         // Pairing check: e(-A, B) * e(alpha, beta) * e(vk_x, gamma) * e(C, delta) == 1.
         G1Point memory negA = G1Point(a[0], FIELD_MODULUS - (a[1] % FIELD_MODULUS));
-        return _pairing(
-            negA,
-            G2Point(b[0], b[1]),
-            _vk.alpha1,
-            _vk.beta2,
-            vkX,
-            _vk.gamma2,
-            G1Point(c[0], c[1]),
-            _vk.delta2
-        );
+        G1Point[4] memory g1s;
+        G2Point[4] memory g2s;
+        g1s[0] = negA;
+        g2s[0] = G2Point(b[0], b[1]);
+        g1s[1] = _vk.alpha1;
+        g2s[1] = _vk.beta2;
+        g1s[2] = vkX;
+        g2s[2] = _vk.gamma2;
+        g1s[3] = G1Point(c[0], c[1]);
+        g2s[3] = _vk.delta2;
+        return _pairing(g1s, g2s);
     }
 
     /// @notice G1 addition via precompile 0x06.
@@ -136,41 +148,32 @@ contract Groth16Verifier is IVerifier {
     /// @dev Returns false when the precompile rejects the input (e.g. a
     ///   proof point off the curve) instead of reverting, so a malformed
     ///   proof is simply an invalid proof.
-    function _pairing(
-        G1Point memory a1,
-        G2Point memory a2,
-        G1Point memory b1,
-        G2Point memory b2,
-        G1Point memory c1,
-        G2Point memory c2,
-        G1Point memory d1,
-        G2Point memory d2
-    ) internal view returns (bool) {
+    function _pairing(G1Point[4] memory g1, G2Point[4] memory g2) internal view returns (bool) {
         bytes memory input = abi.encodePacked(
-            a1.x,
-            a1.y,
-            a2.x[1],
-            a2.x[0],
-            a2.y[1],
-            a2.y[0],
-            b1.x,
-            b1.y,
-            b2.x[1],
-            b2.x[0],
-            b2.y[1],
-            b2.y[0],
-            c1.x,
-            c1.y,
-            c2.x[1],
-            c2.x[0],
-            c2.y[1],
-            c2.y[0],
-            d1.x,
-            d1.y,
-            d2.x[1],
-            d2.x[0],
-            d2.y[1],
-            d2.y[0]
+            g1[0].x,
+            g1[0].y,
+            g2[0].x[1],
+            g2[0].x[0],
+            g2[0].y[1],
+            g2[0].y[0],
+            g1[1].x,
+            g1[1].y,
+            g2[1].x[1],
+            g2[1].x[0],
+            g2[1].y[1],
+            g2[1].y[0],
+            g1[2].x,
+            g1[2].y,
+            g2[2].x[1],
+            g2[2].x[0],
+            g2[2].y[1],
+            g2[2].y[0],
+            g1[3].x,
+            g1[3].y,
+            g2[3].x[1],
+            g2[3].x[0],
+            g2[3].y[1],
+            g2[3].y[0]
         );
         (bool success, bytes memory out) = address(0x08).staticcall(input);
         return success && out.length == 32 && abi.decode(out, (uint256)) == 1;
