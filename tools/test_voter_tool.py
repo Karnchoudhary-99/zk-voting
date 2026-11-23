@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from voter_tool import (  # noqa: E402
     audit_ballots,
+    audit_results,
     compute_commitment,
     compute_nullifier,
     generate_voter_set,
@@ -170,3 +171,112 @@ def test_cli_end_to_end(tmp_path):
         "--proof", "0x" + "00" * 32, cwd=repo,
     )
     assert bad.returncode == 1 and bad.stdout.strip() == "INVALID"
+
+
+def _audit_fixture(election_id=1):
+    """A valid (results, ballots, voters) triple: 5 seed-42 voters, 3 ballots."""
+    voters = generate_voter_set(5, seed=42)
+    ballots = [
+        {"nullifier": "0x" + compute_nullifier(int(voters[i]["nullifier_secret"], 16), election_id).hex(), "choice": c}
+        for i, c in [(0, 0), (1, 1), (2, 0)]
+    ]
+    results = {
+        "election_id": election_id,
+        "title": "Best Mars Rover",
+        "choices": ["Red Rover", "Blue Rover"],
+        "voter_root": "0x" + merkle_root(voter_commitments(voters)).hex(),
+        "tallies": [2, 1],
+        "total_votes": 3,
+        "winning_choice": 0,
+        "finalized": True,
+        "cancelled": False,
+    }
+    return results, ballots, voters
+
+
+def test_audit_results_valid_election_passes():
+    results, ballots, voters = _audit_fixture()
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["valid"] is True
+    assert all(report["checks"].values())
+    assert report["recomputed"]["tallies"] == [2, 1]
+    assert report["unknown_nullifiers"] == []
+
+
+def test_audit_results_tampered_tally_fails():
+    results, ballots, voters = _audit_fixture()
+    results["tallies"] = [1, 2]
+    results["winning_choice"] = 1
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["valid"] is False
+    assert report["checks"]["tallies_match"] is False
+    assert report["checks"]["winner_matches"] is False
+    # The voter-set checks still pass: only the export disagrees.
+    assert report["checks"]["voter_root_matches"] is True
+    assert report["checks"]["all_ballots_from_registered_voters"] is True
+
+
+def test_audit_results_duplicate_nullifier_fails():
+    results, ballots, voters = _audit_fixture()
+    ballots.append(dict(ballots[0]))
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["valid"] is False
+    assert report["checks"]["no_duplicate_nullifiers"] is False
+    assert report["checks"]["total_matches"] is False
+
+
+def test_audit_results_phantom_ballot_fails():
+    # A ballot whose nullifier comes from an identity outside the voter
+    # set: the tally still adds up, but the vote is not from a voter.
+    results, ballots, voters = _audit_fixture()
+    outsider = generate_voter_set(1, seed=99)[0]
+    phantom = {
+        "nullifier": "0x" + compute_nullifier(int(outsider["nullifier_secret"], 16), 1).hex(),
+        "choice": 0,
+    }
+    ballots = [ballots[0], ballots[1], phantom]
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["valid"] is False
+    assert report["checks"]["all_ballots_from_registered_voters"] is False
+    assert report["unknown_nullifiers"] == [phantom["nullifier"]]
+
+
+def test_audit_results_wrong_root_fails():
+    results, ballots, voters = _audit_fixture()
+    other_voters = generate_voter_set(5, seed=43)
+    results["voter_root"] = "0x" + merkle_root(voter_commitments(other_voters)).hex()
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["valid"] is False
+    assert report["checks"]["voter_root_matches"] is False
+
+
+def test_audit_results_unfinalized_or_cancelled_fails():
+    results, ballots, voters = _audit_fixture()
+    results["finalized"] = False
+    assert audit_results(results, ballots, voters, election_id=1)["checks"]["finalized"] is False
+    results["finalized"] = True
+    results["cancelled"] = True
+    assert audit_results(results, ballots, voters, election_id=1)["checks"]["finalized"] is False
+
+
+def test_cli_audit_results_valid_and_tampered(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results, ballots, voters = _audit_fixture()
+    results_file = tmp_path / "results.json"
+    ballots_file = tmp_path / "ballots.json"
+    voters_file = tmp_path / "voters.json"
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    ballots_file.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+    save_voter_set(str(voters_file), voters)
+    args = [
+        "audit-results", "--results", str(results_file), "--ballots", str(ballots_file),
+        "--voters", str(voters_file), "--election-id", "1",
+    ]
+    good = _run_cli(*args, cwd=repo)
+    assert good.returncode == 0, good.stderr
+    assert json.loads(good.stdout)["valid"] is True
+    results["tallies"] = [0, 3]
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    bad = _run_cli(*args, cwd=repo)
+    assert bad.returncode == 1
+    assert json.loads(bad.stdout)["valid"] is False
