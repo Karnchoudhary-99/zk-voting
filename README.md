@@ -127,8 +127,8 @@ imaginary-first, real-second).
   stay scoped per election, cancelled elections never finalize and
   their tallies stay frozen, and voting ends only move forward.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 4,850 bytes runtime), full-system
-  deployment at 2,887,152 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 5,630 bytes runtime), full-system
+  deployment at 3,043,535 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
