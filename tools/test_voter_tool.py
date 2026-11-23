@@ -21,12 +21,14 @@ from voter_tool import (  # noqa: E402
     audit_ballots,
     audit_results,
     compute_commitment,
+    compute_receipt,
     compute_nullifier,
     generate_voter_set,
     keccak256,
     load_voter_set,
     merkle_proof,
     merkle_root,
+    receipt_for_ballot,
     save_voter_set,
     verify_proof,
     voter_commitments,
@@ -280,3 +282,52 @@ def test_cli_audit_results_valid_and_tampered(tmp_path):
     bad = _run_cli(*args, cwd=repo)
     assert bad.returncode == 1
     assert json.loads(bad.stdout)["valid"] is False
+
+
+def test_receipt_vectors_pinned_to_on_chain_export():
+    # Receipts for the seed-42 fixture voters in election 1, pinned live
+    # against the ballots test/ExportResults.t.sol wrote (choices 0, 1).
+    fixture = Path(__file__).resolve().parent / "fixtures" / "voter-set.json"
+    voters = load_voter_set(str(fixture))
+    nullifier0 = compute_nullifier(int(voters[0]["nullifier_secret"], 16), 1)
+    assert compute_receipt(nullifier0, 0, 1).hex() == (
+        "31e23fac3cf5e09f9026a04be7c020e907720da5592e894a8e6070486751eaa8"
+    )
+    nullifier1 = compute_nullifier(int(voters[1]["nullifier_secret"], 16), 1)
+    assert compute_receipt(nullifier1, 1, 1).hex() == (
+        "d0c3e6fe62688828fafa345e0e253ff12caeaf02a907f449924552c35a8cceea"
+    )
+    # Same identity, different choice or election: a different receipt.
+    assert compute_receipt(nullifier0, 1, 1) != compute_receipt(nullifier0, 0, 1)
+    assert compute_receipt(nullifier0, 0, 2) != compute_receipt(nullifier0, 0, 1)
+
+
+def test_receipt_for_ballot_matches_compute_receipt():
+    _, ballots, _ = _audit_fixture()
+    for ballot in ballots:
+        assert receipt_for_ballot(ballot, 1) == compute_receipt(
+            bytes.fromhex(ballot["nullifier"][2:]), ballot["choice"], 1
+        )
+
+
+def test_cli_receipt_and_check_receipt(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    _, ballots, voters = _audit_fixture()
+    ballots_file = tmp_path / "ballots.json"
+    ballots_file.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+    receipt = _run_cli(
+        "receipt", "--nullifier-secret", voters[0]["nullifier_secret"],
+        "--election-id", "1", "--choice", "0", cwd=repo,
+    )
+    assert receipt.returncode == 0, receipt.stderr
+    assert receipt.stdout.strip().startswith("0x") and len(receipt.stdout.strip()) == 66
+    counted = _run_cli(
+        "check-receipt", "--receipt", receipt.stdout.strip(),
+        "--ballots", str(ballots_file), "--election-id", "1", cwd=repo,
+    )
+    assert counted.returncode == 0 and counted.stdout.strip() == "counted"
+    missing = _run_cli(
+        "check-receipt", "--receipt", "0x" + "00" * 32,
+        "--ballots", str(ballots_file), "--election-id", "1", cwd=repo,
+    )
+    assert missing.returncode == 1 and missing.stdout.strip() == "NOT FOUND"
