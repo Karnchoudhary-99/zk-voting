@@ -134,3 +134,31 @@ def _u256(value: int) -> bytes:
     if not 0 <= value < (1 << 256):
         raise ValueError("value %r is not a uint256" % (value,))
     return value.to_bytes(32, "big")
+
+
+# ---------------------------------------------------------------------------
+# Identity scheme (mirrors src/Identity.sol)
+# ---------------------------------------------------------------------------
+
+def compute_commitment(secret: int, nullifier_secret: int) -> bytes:
+    """Identity commitment: ``keccak256(abi.encode(secret, nullifierSecret))``.
+
+    The commitment is the only thing a voter publishes when registering;
+    it reveals nothing about either secret.
+    """
+    return keccak256(_u256(secret) + _u256(nullifier_secret))
+
+
+def compute_nullifier(nullifier_secret: int, election_id: int) -> bytes:
+    """Ballot nullifier: ``keccak256(abi.encode(nullifierSecret, electionId))``.
+
+    Deterministic per (identity, election): the same identity voting
+    twice in one election reuses the nullifier, so the on-chain registry
+    rejects the replay — without learning which commitment voted.
+    """
+    return keccak256(_u256(nullifier_secret) + _u256(election_id))
+
+
+def matches_commitment(commitment: bytes, secret: int, nullifier_secret: int) -> bool:
+    """Check whether a commitment matches a pair of secrets."""
+    return compute_commitment(secret, nullifier_secret) == commitment
