@@ -1,0 +1,435 @@
+"""Off-chain voter tooling for ZK Voting (project #40).
+
+Mirrors the on-chain scheme exactly, so the election authority can build
+voter sets, Merkle roots and proofs off-chain and hand them to the
+contracts without a node:
+
+* identity commitment: ``keccak256(abi.encode(secret, nullifierSecret))``
+  (see ``src/Identity.sol``)
+* ballot nullifier: ``keccak256(abi.encode(nullifierSecret, electionId))``
+* voter root: Merkle root over the commitments with sorted-pair hashing
+  and odd-leaf duplication (see ``src/Merkle.sol``)
+
+Keccak-256 here is the original Keccak padding (suffix ``0x01``), NOT
+NIST SHA-3 — the two differ, and the contracts use Keccak. The
+implementation below is dependency-free pure Python so the tool runs
+anywhere Python 3 runs; it is checked against on-chain values in
+``test_voter_tool.py`` and against the contracts in
+``test/OffchainTooling.t.sol``.
+
+Usage (from the repo root)::
+
+    python3 tools/voter_tool.py gen-identities --count 5 --seed 42 --out tools/fixtures/voter-set.json
+    python3 tools/voter_tool.py root --voters tools/fixtures/voter-set.json
+    python3 tools/voter_tool.py proof --voters tools/fixtures/voter-set.json --index 0
+    python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+
+__all__ = [
+    "keccak256",
+    "compute_commitment",
+    "compute_nullifier",
+    "matches_commitment",
+    "merkle_root",
+    "merkle_proof",
+    "verify_proof",
+    "generate_identity",
+    "generate_voter_set",
+    "save_voter_set",
+    "load_voter_set",
+    "audit_ballots",
+]
+
+# ---------------------------------------------------------------------------
+# Keccak-256 (pure Python, FIPS 202 / original Keccak padding)
+# ---------------------------------------------------------------------------
+
+_MASK64 = (1 << 64) - 1
+
+# Rotation offsets r[x][y] for the Rho step, lane index x + 5*y.
+_ROTATION_OFFSETS = [
+    0, 1, 62, 28, 27,
+    36, 44, 6, 55, 20,
+    3, 10, 43, 25, 39,
+    41, 45, 15, 21, 8,
+    18, 2, 61, 56, 14,
+]
+
+# Round constants for the Iota step (24 rounds).
+_ROUND_CONSTANTS = [
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808A,
+    0x8000000080008000, 0x000000000000808B, 0x0000000080000001,
+    0x8000000080008081, 0x8000000000008009, 0x000000000000008A,
+    0x0000000000000088, 0x0000000080008009, 0x000000008000000A,
+    0x000000008000808B, 0x800000000000008B, 0x8000000000008089,
+    0x8000000000008003, 0x8000000000008002, 0x8000000000000080,
+    0x000000000000800A, 0x800000008000000A, 0x8000000080008081,
+    0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+]
+
+
+def _rol(value: int, shift: int) -> int:
+    return ((value << shift) | (value >> (64 - shift))) & _MASK64
+
+
+def _keccak_f1600(state: list[int]) -> list[int]:
+    """The Keccak-f[1600] permutation, in place on 25 lanes."""
+    for rc in _ROUND_CONSTANTS:
+        # Theta
+        column = [state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20] for x in range(5)]
+        delta = [column[(x + 4) % 5] ^ _rol(column[(x + 1) % 5], 1) for x in range(5)]
+        for x in range(5):
+            for y in range(5):
+                state[x + 5 * y] ^= delta[x]
+        # Rho + Pi
+        moved = [0] * 25
+        for x in range(5):
+            for y in range(5):
+                moved[y + 5 * ((2 * x + 3 * y) % 5)] = _rol(
+                    state[x + 5 * y], _ROTATION_OFFSETS[x + 5 * y]
+                )
+        # Chi
+        for x in range(5):
+            for y in range(5):
+                state[x + 5 * y] = moved[x + 5 * y] ^ (
+                    (~moved[(x + 1) % 5 + 5 * y]) & moved[(x + 2) % 5 + 5 * y]
+                )
+        # Iota
+        state[0] ^= rc
+    return state
+
+
+def keccak256(data: bytes) -> bytes:
+    """Return the Keccak-256 digest of ``data`` (original Keccak padding).
+
+    Rate is 136 bytes (1088 bits); the digest is the first 32 bytes of
+    the squeezed state, little-endian per lane.
+    """
+    state = [0] * 25
+    # Pad: append 0x01, then 0x00 bytes, then set the top bit of the last
+    # byte of the final block (pad10*1).
+    padded = bytearray(data)
+    padded.append(0x01)
+    while len(padded) % 136 != 135:
+        padded.append(0x00)
+    padded.append(0x80)
+    for offset in range(0, len(padded), 136):
+        block = padded[offset:offset + 136]
+        for i in range(17):
+            lane = int.from_bytes(block[8 * i:8 * i + 8], "little")
+            state[i] ^= lane
+        _keccak_f1600(state)
+    return b"".join(state[i].to_bytes(8, "little") for i in range(4))
+
+
+def _u256(value: int) -> bytes:
+    """Encode a uint256 exactly like Solidity ``abi.encode`` (32-byte BE)."""
+    if not 0 <= value < (1 << 256):
+        raise ValueError("value %r is not a uint256" % (value,))
+    return value.to_bytes(32, "big")
+
+
+# ---------------------------------------------------------------------------
+# Identity scheme (mirrors src/Identity.sol)
+# ---------------------------------------------------------------------------
+
+def compute_commitment(secret: int, nullifier_secret: int) -> bytes:
+    """Identity commitment: ``keccak256(abi.encode(secret, nullifierSecret))``.
+
+    The commitment is the only thing a voter publishes when registering;
+    it reveals nothing about either secret.
+    """
+    return keccak256(_u256(secret) + _u256(nullifier_secret))
+
+
+def compute_nullifier(nullifier_secret: int, election_id: int) -> bytes:
+    """Ballot nullifier: ``keccak256(abi.encode(nullifierSecret, electionId))``.
+
+    Deterministic per (identity, election): the same identity voting
+    twice in one election reuses the nullifier, so the on-chain registry
+    rejects the replay — without learning which commitment voted.
+    """
+    return keccak256(_u256(nullifier_secret) + _u256(election_id))
+
+
+def matches_commitment(commitment: bytes, secret: int, nullifier_secret: int) -> bool:
+    """Check whether a commitment matches a pair of secrets."""
+    return compute_commitment(secret, nullifier_secret) == commitment
+
+
+# ---------------------------------------------------------------------------
+# Merkle tree (mirrors src/Merkle.sol)
+# ---------------------------------------------------------------------------
+
+def _hash_pair(a: bytes, b: bytes) -> bytes:
+    """Hash one pair of nodes, smaller element first (byte-wise)."""
+    return keccak256(a + b) if a < b else keccak256(b + a)
+
+
+def merkle_root(leaves: list[bytes]) -> bytes:
+    """Merkle root of a leaf set; ``b'\\x00' * 32`` for an empty set.
+
+    Pairs are hashed in sorted order and an odd leaf is duplicated to
+    complete the last pair — exactly like ``Merkle.computeRoot``. The
+    root depends on the leaves' order: build it from the commitments in
+    registration order.
+    """
+    if not leaves:
+        return bytes(32)
+    if len(leaves) == 1:
+        return leaves[0]
+    level = list(leaves)
+    while len(level) > 1:
+        next_level = []
+        for i in range(0, len(level), 2):
+            left = level[i]
+            right = level[i + 1] if i + 1 < len(level) else left
+            next_level.append(_hash_pair(left, right))
+        level = next_level
+    return level[0]
+
+
+def merkle_proof(leaves: list[bytes], index: int) -> list[bytes]:
+    """Membership proof for the leaf at ``index`` (siblings, leaf to root)."""
+    if not 0 <= index < len(leaves):
+        raise IndexError("leaf index %d out of range for %d leaves" % (index, len(leaves)))
+    proof = []
+    level = list(leaves)
+    pos = index
+    while len(level) > 1:
+        sibling = pos + 1 if pos % 2 == 0 else pos - 1
+        sibling = level[sibling] if sibling < len(level) else level[pos]
+        proof.append(sibling)
+        next_level = []
+        for i in range(0, len(level), 2):
+            left = level[i]
+            right = level[i + 1] if i + 1 < len(level) else left
+            next_level.append(_hash_pair(left, right))
+        level = next_level
+        pos //= 2
+    return proof
+
+
+def verify_proof(root: bytes, leaf: bytes, proof: list[bytes]) -> bool:
+    """Check that a proof reconstructs ``root`` from ``leaf``."""
+    current = leaf
+    for sibling in proof:
+        current = _hash_pair(current, sibling)
+    return current == root
+
+
+# ---------------------------------------------------------------------------
+# Voter sets (generation + JSON file format)
+# ---------------------------------------------------------------------------
+
+# A voter-set file holds one object per voter:
+#   {"secret": "0x...", "nullifier_secret": "0x...", "commitment": "0x..."}
+# Secrets are 256-bit hex strings. WARNING: anyone holding this file can
+# vote as any of these identities — it is the authority's working file
+# for building the voter root, never something to publish or commit with
+# real secrets. Fixtures in tools/fixtures/ use a fixed seed and are for
+# tests and demos only.
+
+def generate_identity(rng: random.Random) -> dict:
+    """Generate one voter identity (fresh random secrets + commitment)."""
+    secret = rng.getrandbits(256)
+    nullifier_secret = rng.getrandbits(256)
+    return {
+        "secret": "0x%064x" % secret,
+        "nullifier_secret": "0x%064x" % nullifier_secret,
+        "commitment": "0x" + compute_commitment(secret, nullifier_secret).hex(),
+    }
+
+
+def generate_voter_set(count: int, seed: int | None = None) -> list[dict]:
+    """Generate ``count`` voter identities.
+
+    With a ``seed`` the set is reproducible (fixtures, demos); without
+    one it uses system randomness. Duplicate commitments are impossible
+    in practice (256-bit secrets) but are rejected defensively.
+    """
+    if count < 1:
+        raise ValueError("voter set needs at least one voter")
+    rng = random.Random(seed) if seed is not None else random.SystemRandom()
+    voters = [generate_identity(rng) for _ in range(count)]
+    commitments = [v["commitment"] for v in voters]
+    if len(set(commitments)) != len(commitments):
+        raise ValueError("duplicate commitment generated; retry with another seed")
+    return voters
+
+
+def voter_commitments(voters: list[dict]) -> list[bytes]:
+    """Commitments of a voter set, in order, as raw 32-byte values."""
+    return [bytes.fromhex(v["commitment"][2:]) for v in voters]
+
+
+def save_voter_set(path: str, voters: list[dict]) -> None:
+    """Write a voter set to ``path`` as JSON (see the format note above)."""
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({"count": len(voters), "voters": voters}, handle, indent=2)
+        handle.write("\n")
+
+
+def load_voter_set(path: str) -> list[dict]:
+    """Read a voter set from ``path``; validates the shape minimally."""
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    voters = data["voters"]
+    if not isinstance(voters, list) or not voters:
+        raise ValueError("%s: 'voters' must be a non-empty list" % path)
+    for voter in voters:
+        for key in ("secret", "nullifier_secret", "commitment"):
+            value = voter.get(key, "")
+            if not (isinstance(value, str) and value.startswith("0x") and len(value) == 66):
+                raise ValueError("%s: voter entry missing a 32-byte hex %r" % (path, key))
+        if not matches_commitment(
+            bytes.fromhex(voter["commitment"][2:]),
+            int(voter["secret"], 16),
+            int(voter["nullifier_secret"], 16),
+        ):
+            raise ValueError("%s: commitment does not match its secrets" % path)
+    return voters
+
+
+
+# ---------------------------------------------------------------------------
+# Offline tally audit
+# ---------------------------------------------------------------------------
+
+def audit_ballots(ballots: list[dict], choice_count: int) -> dict:
+    """Recompute an election tally from a ballot list, off-chain.
+
+    ``ballots`` is a list of ``{"nullifier": "0x...", "choice": int}``
+    (e.g. collected from ``BallotCast`` events). The audit recomputes
+    the tallies, names the winner (ties go to the earliest choice, like
+    ``ZkVoting.finalize``), and flags the two things that must never
+    happen on-chain: a nullifier appearing twice, and a choice outside
+    the election's range. ``valid`` is False when either is found.
+    """
+    if choice_count < 1:
+        raise ValueError("choice_count must be at least 1")
+    tallies = [0] * choice_count
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    invalid_choices: list[int] = []
+    for ballot in ballots:
+        nullifier = ballot["nullifier"]
+        choice = ballot["choice"]
+        if nullifier in seen and nullifier not in duplicates:
+            duplicates.append(nullifier)
+        seen.add(nullifier)
+        if not 0 <= choice < choice_count:
+            invalid_choices.append(choice)
+            continue
+        tallies[choice] += 1
+    winner = max(range(choice_count), key=lambda c: (tallies[c], -c))
+    return {
+        "tallies": tallies,
+        "total_votes": sum(tallies),
+        "winning_choice": winner,
+        "duplicate_nullifiers": duplicates,
+        "invalid_choices": invalid_choices,
+        "valid": not duplicates and not invalid_choices,
+    }
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def _hex(value: bytes) -> str:
+    return "0x" + value.hex()
+
+
+def _parse_hex(text: str) -> bytes:
+    if not text.startswith("0x"):
+        raise ValueError("expected a 0x-prefixed hex value, got %r" % text)
+    return bytes.fromhex(text[2:])
+
+
+def _parse_u256(text: str) -> int:
+    value = int(text, 0)
+    if not 0 <= value < (1 << 256):
+        raise ValueError("%r is not a uint256" % text)
+    return value
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; see the module docstring for examples."""
+    parser = argparse.ArgumentParser(
+        prog="voter_tool.py",
+        description="Off-chain voter tooling for ZK Voting (commitments, roots, proofs, audits).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    gen = sub.add_parser("gen-identities", help="generate a voter set and save it as JSON")
+    gen.add_argument("--count", type=int, required=True)
+    gen.add_argument("--seed", type=int, default=None, help="reproducible set when given")
+    gen.add_argument("--out", required=True)
+
+    commitment = sub.add_parser("commitment", help="compute an identity commitment")
+    commitment.add_argument("--secret", required=True)
+    commitment.add_argument("--nullifier-secret", required=True)
+
+    nullifier = sub.add_parser("nullifier", help="compute a ballot nullifier")
+    nullifier.add_argument("--nullifier-secret", required=True)
+    nullifier.add_argument("--election-id", type=int, required=True)
+
+    root = sub.add_parser("root", help="compute the Merkle root of a voter set")
+    root.add_argument("--voters", required=True)
+
+    proof = sub.add_parser("proof", help="compute a membership proof for one voter")
+    proof.add_argument("--voters", required=True)
+    proof.add_argument("--index", type=int, required=True)
+
+    audit = sub.add_parser("audit", help="recompute a tally from a ballot list and check it")
+    audit.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    audit.add_argument("--choices", type=int, required=True)
+
+    verify = sub.add_parser("verify", help="verify a membership proof against a root")
+    verify.add_argument("--root", required=True)
+    verify.add_argument("--leaf", required=True)
+    verify.add_argument("--proof", required=True, help="comma-separated 0x hex siblings")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "gen-identities":
+            voters = generate_voter_set(args.count, seed=args.seed)
+            save_voter_set(args.out, voters)
+            print("wrote %d voters to %s" % (len(voters), args.out))
+        elif args.command == "commitment":
+            print(_hex(compute_commitment(_parse_u256(args.secret), _parse_u256(args.nullifier_secret))))
+        elif args.command == "nullifier":
+            print(_hex(compute_nullifier(_parse_u256(args.nullifier_secret), args.election_id)))
+        elif args.command == "root":
+            print(_hex(merkle_root(voter_commitments(load_voter_set(args.voters)))))
+        elif args.command == "proof":
+            voters = load_voter_set(args.voters)
+            leaves = voter_commitments(voters)
+            print(json.dumps({"leaf": _hex(leaves[args.index]),
+                              "proof": [_hex(p) for p in merkle_proof(leaves, args.index)]}))
+        elif args.command == "audit":
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            result = audit_ballots(ballot_list, args.choices)
+            print(json.dumps(result, indent=2))
+            return 0 if result["valid"] else 1
+        elif args.command == "verify":
+            siblings = [_parse_hex(p.strip()) for p in args.proof.split(",") if p.strip()]
+            valid = verify_proof(_parse_hex(args.root), _parse_hex(args.leaf), siblings)
+            print("valid" if valid else "INVALID")
+            return 0 if valid else 1
+    except (ValueError, IndexError, FileNotFoundError, json.JSONDecodeError) as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

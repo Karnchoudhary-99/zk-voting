@@ -1,0 +1,56 @@
+{
+  "count": 5,
+  "root": "0xb475aee5e49a5c022b66b25eb3928df14f71fbe5f3db23fe6d835f7dfcc0816c",
+  "proofs": [
+    {
+      "index": 0,
+      "leaf": "0x138ac4a7502144bd9b66ffcac058c44c2331251e1ec2be50d72c056308717a08",
+      "proof": [
+        "0x749b1c42569de9d791b4ae72a4465e5a96285eba738a6d8b14a35cdd63ed4969",
+        "0x7751916a65b29f65370ea7e33479dc693a11772a7329884057298eaa9d296897",
+        "0x9c9293b07fa8b995dbca1fafe4bcc5f28e43669f840e2431fa0738a2f260b674"
+      ],
+      "proof_length": 3
+    },
+    {
+      "index": 1,
+      "leaf": "0x749b1c42569de9d791b4ae72a4465e5a96285eba738a6d8b14a35cdd63ed4969",
+      "proof": [
+        "0x138ac4a7502144bd9b66ffcac058c44c2331251e1ec2be50d72c056308717a08",
+        "0x7751916a65b29f65370ea7e33479dc693a11772a7329884057298eaa9d296897",
+        "0x9c9293b07fa8b995dbca1fafe4bcc5f28e43669f840e2431fa0738a2f260b674"
+      ],
+      "proof_length": 3
+    },
+    {
+      "index": 2,
+      "leaf": "0xc4db65b7f6df99601c3cdcf2140272333bd19c3c9bfda7b24fd106a5e4b33f2f",
+      "proof": [
+        "0xbda9b4c754bbfb6bf41fb5069fb309185cdb44b52fed28a488ab02b753d80030",
+        "0x0c3da7dadbb5bab0c4268538191af9e8c0e71d6b88b16e8d77895fff111d45ce",
+        "0x9c9293b07fa8b995dbca1fafe4bcc5f28e43669f840e2431fa0738a2f260b674"
+      ],
+      "proof_length": 3
+    },
+    {
+      "index": 3,
+      "leaf": "0xbda9b4c754bbfb6bf41fb5069fb309185cdb44b52fed28a488ab02b753d80030",
+      "proof": [
+        "0xc4db65b7f6df99601c3cdcf2140272333bd19c3c9bfda7b24fd106a5e4b33f2f",
+        "0x0c3da7dadbb5bab0c4268538191af9e8c0e71d6b88b16e8d77895fff111d45ce",
+        "0x9c9293b07fa8b995dbca1fafe4bcc5f28e43669f840e2431fa0738a2f260b674"
+      ],
+      "proof_length": 3
+    },
+    {
+      "index": 4,
+      "leaf": "0x0d2dea3b439a84e58d7e9116644ae8c56afb952bf2de020516655ff8741cf771",
+      "proof": [
+        "0x0d2dea3b439a84e58d7e9116644ae8c56afb952bf2de020516655ff8741cf771",
+        "0x296a9bdde196a3f727b9d0dda57f50c08f1ebc98280e7c3f699b4fd46117ffc0",
+        "0x94524a038c4ea7f92b9356e2e3bd5b0e45e599c3eaea6cd3a9d3018b9595dff2"
+      ],
+      "proof_length": 3
+    }
+  ]
+}
