@@ -44,7 +44,7 @@ __all__ = [
     "generate_voter_set",
     "save_voter_set",
     "load_voter_set",
-    "audit_ballots",
+    # "audit_ballots" joins this list with the tally-audit feature.
 ]
 
 # ---------------------------------------------------------------------------
@@ -223,3 +223,76 @@ def verify_proof(root: bytes, leaf: bytes, proof: list[bytes]) -> bool:
     for sibling in proof:
         current = _hash_pair(current, sibling)
     return current == root
+
+
+# ---------------------------------------------------------------------------
+# Voter sets (generation + JSON file format)
+# ---------------------------------------------------------------------------
+
+# A voter-set file holds one object per voter:
+#   {"secret": "0x...", "nullifier_secret": "0x...", "commitment": "0x..."}
+# Secrets are 256-bit hex strings. WARNING: anyone holding this file can
+# vote as any of these identities — it is the authority's working file
+# for building the voter root, never something to publish or commit with
+# real secrets. Fixtures in tools/fixtures/ use a fixed seed and are for
+# tests and demos only.
+
+def generate_identity(rng: random.Random) -> dict:
+    """Generate one voter identity (fresh random secrets + commitment)."""
+    secret = rng.getrandbits(256)
+    nullifier_secret = rng.getrandbits(256)
+    return {
+        "secret": "0x%064x" % secret,
+        "nullifier_secret": "0x%064x" % nullifier_secret,
+        "commitment": "0x" + compute_commitment(secret, nullifier_secret).hex(),
+    }
+
+
+def generate_voter_set(count: int, seed: int | None = None) -> list[dict]:
+    """Generate ``count`` voter identities.
+
+    With a ``seed`` the set is reproducible (fixtures, demos); without
+    one it uses system randomness. Duplicate commitments are impossible
+    in practice (256-bit secrets) but are rejected defensively.
+    """
+    if count < 1:
+        raise ValueError("voter set needs at least one voter")
+    rng = random.Random(seed) if seed is not None else random.SystemRandom()
+    voters = [generate_identity(rng) for _ in range(count)]
+    commitments = [v["commitment"] for v in voters]
+    if len(set(commitments)) != len(commitments):
+        raise ValueError("duplicate commitment generated; retry with another seed")
+    return voters
+
+
+def voter_commitments(voters: list[dict]) -> list[bytes]:
+    """Commitments of a voter set, in order, as raw 32-byte values."""
+    return [bytes.fromhex(v["commitment"][2:]) for v in voters]
+
+
+def save_voter_set(path: str, voters: list[dict]) -> None:
+    """Write a voter set to ``path`` as JSON (see the format note above)."""
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({"voters": voters}, handle, indent=2)
+        handle.write("\n")
+
+
+def load_voter_set(path: str) -> list[dict]:
+    """Read a voter set from ``path``; validates the shape minimally."""
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    voters = data["voters"]
+    if not isinstance(voters, list) or not voters:
+        raise ValueError("%s: 'voters' must be a non-empty list" % path)
+    for voter in voters:
+        for key in ("secret", "nullifier_secret", "commitment"):
+            value = voter.get(key, "")
+            if not (isinstance(value, str) and value.startswith("0x") and len(value) == 66):
+                raise ValueError("%s: voter entry missing a 32-byte hex %r" % (path, key))
+        if not matches_commitment(
+            bytes.fromhex(voter["commitment"][2:]),
+            int(voter["secret"], 16),
+            int(voter["nullifier_secret"], 16),
+        ):
+            raise ValueError("%s: commitment does not match its secrets" % path)
+    return voters
