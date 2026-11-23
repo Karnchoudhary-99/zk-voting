@@ -162,3 +162,64 @@ def compute_nullifier(nullifier_secret: int, election_id: int) -> bytes:
 def matches_commitment(commitment: bytes, secret: int, nullifier_secret: int) -> bool:
     """Check whether a commitment matches a pair of secrets."""
     return compute_commitment(secret, nullifier_secret) == commitment
+
+
+# ---------------------------------------------------------------------------
+# Merkle tree (mirrors src/Merkle.sol)
+# ---------------------------------------------------------------------------
+
+def _hash_pair(a: bytes, b: bytes) -> bytes:
+    """Hash one pair of nodes, smaller element first (byte-wise)."""
+    return keccak256(a + b) if a < b else keccak256(b + a)
+
+
+def merkle_root(leaves: list[bytes]) -> bytes:
+    """Merkle root of a leaf set; ``b'\\x00' * 32`` for an empty set.
+
+    Pairs are hashed in sorted order and an odd leaf is duplicated to
+    complete the last pair — exactly like ``Merkle.computeRoot``. The
+    root depends on the leaves' order: build it from the commitments in
+    registration order.
+    """
+    if not leaves:
+        return bytes(32)
+    if len(leaves) == 1:
+        return leaves[0]
+    level = list(leaves)
+    while len(level) > 1:
+        next_level = []
+        for i in range(0, len(level), 2):
+            left = level[i]
+            right = level[i + 1] if i + 1 < len(level) else left
+            next_level.append(_hash_pair(left, right))
+        level = next_level
+    return level[0]
+
+
+def merkle_proof(leaves: list[bytes], index: int) -> list[bytes]:
+    """Membership proof for the leaf at ``index`` (siblings, leaf to root)."""
+    if not 0 <= index < len(leaves):
+        raise IndexError("leaf index %d out of range for %d leaves" % (index, len(leaves)))
+    proof = []
+    level = list(leaves)
+    pos = index
+    while len(level) > 1:
+        sibling = pos + 1 if pos % 2 == 0 else pos - 1
+        sibling = level[sibling] if sibling < len(level) else level[pos]
+        proof.append(sibling)
+        next_level = []
+        for i in range(0, len(level), 2):
+            left = level[i]
+            right = level[i + 1] if i + 1 < len(level) else left
+            next_level.append(_hash_pair(left, right))
+        level = next_level
+        pos //= 2
+    return proof
+
+
+def verify_proof(root: bytes, leaf: bytes, proof: list[bytes]) -> bool:
+    """Check that a proof reconstructs ``root`` from ``leaf``."""
+    current = leaf
+    for sibling in proof:
+        current = _hash_pair(current, sibling)
+    return current == root
