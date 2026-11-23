@@ -68,6 +68,16 @@ Deploy the registries (simulation without `--broadcast`):
 forge script script/Deploy.s.sol
 ```
 
+Run the end-to-end commitment demo — registers 3 sample voters, casts
+one ballot, and shows the double-vote rejection:
+
+```bash
+forge script script/Demo.s.sol
+# registered voters:      3
+# ballots in election 1:  1
+# double vote rejected:  nullifier already spent
+```
+
 ## Tests
 
 30 Foundry tests green: identity scheme (8), voter registry (13),
