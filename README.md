@@ -15,6 +15,8 @@ a counter.
 - [x] Double-vote protection (nullifier registry, replay rejection)
 - [x] Tally + results (verifiable counts, public results)
 - [x] Invariant fuzz tests + gas report
+- [x] Off-chain voter tooling (Python: commitments, roots, proofs, tally audit)
+- [x] Election administration (cancel, extend window, threat model, runbook)
 - [ ] Self-review checklist, then public
 
 ## Design
@@ -82,24 +84,48 @@ imaginary-first, real-second).
   then nullifier spend — a double vote reverts); the authority
   finalizes after the window (`finalize`, one-way), and anyone reads
   the tally (`results`, `getElection`). Ties go to the earliest-listed
-  choice. `setVerifier` swaps the proof verifier.
+  choice. `setVerifier` swaps the proof verifier. The authority can
+  also stop a broken election (`cancelElection`: one-way, blocks
+  further ballots and finalization) or give voters more time
+  (`extendVotingWindow`: forward-only, while voting is still open).
+  See `docs/operator-runbook.md` for the end-to-end authority flow
+  and `docs/threat-model.md` for what the system does and does not
+  protect.
 - `Merkle` — root computation and membership proofs over the registered
   commitments (sorted-pair hashing, so proofs never state left/right).
   The root is built from commitments in registration order; the
   authority computes it off-chain and passes it to `createElection`.
 
+## Off-chain voter tooling (done)
+
+- `tools/voter_tool.py` — dependency-free Python companion to the
+  contracts: identity commitments and nullifiers (`Identity.sol`),
+  Merkle roots and proofs (`Merkle.sol`), seeded voter-set generation,
+  a CLI (`gen-identities`, `commitment`, `nullifier`, `root`, `proof`,
+  `verify`), and an offline tally audit from ballot lists (flags
+  duplicate nullifiers and out-of-range choices). See
+  `tools/README.md` for the worked end-to-end example.
+- `script/ExportRoot.s.sol` — recompute any voter set's root with the
+  on-chain Merkle library before creating the election, so a
+  tool/contract mismatch is caught early.
+- `test/OffchainTooling.t.sol` — the tool-generated fixtures are
+  verified on-chain (commitments match secrets, root matches the
+  library, proofs verify). `tools/test_voter_tool.py` pins the Python
+  code to on-chain known-answer vectors; CI runs both suites.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 7 invariants, 256 runs x depth 100,
+  elections, ballots): 9 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
   count, finalized tallies never change, the winner is the first
   max tally, the registry enumerates exactly the ghost set in
-  order, every voter root equals its creation snapshot, and
-  nullifiers stay scoped per election.
+  order, every voter root equals its creation snapshot, nullifiers
+  stay scoped per election, cancelled elections never finalize and
+  their tallies stay frozen, and voting ends only move forward.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
   24,576-byte limit; `ZkVoting` is 4,850 bytes runtime), full-system
   deployment at 2,887,152 gas, and happy-path call costs. Ballot gas
@@ -139,9 +165,10 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-74 Foundry tests green: identity scheme (8), voter registry (13),
-nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (21),
-system invariants (7, stateful fuzz: 256 runs x depth 100).
+89 Foundry tests green: identity scheme (8), voter registry (13),
+nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (31),
+off-chain tooling cross-check (3), system invariants (9, stateful fuzz:
+256 runs x depth 100); plus 10 pytest tests for the Python tooling.
 
 ## License
 
