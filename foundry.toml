@@ -7,7 +7,8 @@ optimizer = true
 optimizer_runs = 200
 
 # ExportRoot / OffchainTooling read the voter-set fixture off disk.
-fs_permissions = [{ access = "read", path = "./tools/fixtures" }]
+# ExportResultsTest writes the auditor's export files to ./exports.
+fs_permissions = [{ access = "read", path = "./tools/fixtures" }, { access = "read-write", path = "./exports" }]
 
 [profile.default.invariant]
 runs = 256
