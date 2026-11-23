@@ -57,6 +57,12 @@ contract ZkVotingHandler is Test {
     mapping(uint256 => uint256) public electionVotingStart;
     /// @notice electionId => voting window end.
     mapping(uint256 => uint256) public electionVotingEnd;
+    /// @notice electionId => cancelled (ghost copy).
+    mapping(uint256 => bool) public ghostCancelled;
+    /// @notice electionId => total votes frozen at cancel time.
+    mapping(uint256 => uint256) public ghostCancelledTotalVotes;
+    /// @notice electionId => voting window end at creation (ends only move forward).
+    mapping(uint256 => uint256) public ghostCreatedEnd;
 
     /// @notice Number of elections created.
     uint256 public electionsCreated;
@@ -171,6 +177,7 @@ contract ZkVotingHandler is Test {
         ghostChoiceCount[electionId] = choiceCount;
         electionVotingStart[electionId] = start;
         electionVotingEnd[electionId] = end;
+        ghostCreatedEnd[electionId] = end;
         unchecked {
             ++electionsCreated;
             ++actionsTaken;
@@ -185,6 +192,7 @@ contract ZkVotingHandler is Test {
         if (electionsCreated == 0) return;
         uint256 electionId = 1 + (electionSeed % electionsCreated);
         if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
         if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
             return;
         }
@@ -220,6 +228,7 @@ contract ZkVotingHandler is Test {
         if (electionsCreated == 0) return;
         uint256 electionId = 1 + (seed % electionsCreated);
         if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
         if (block.timestamp < electionVotingEnd[electionId]) return;
         voting.finalize(electionId);
         ghostFinalized[electionId] = true;
@@ -227,6 +236,35 @@ contract ZkVotingHandler is Test {
         for (uint256 c = 0; c < choiceCount; ++c) {
             ghostFinalTallies[electionId][c] = ghostTallies[electionId][c];
         }
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Cancel an election that is neither finalized nor already cancelled.
+    function cancelElection(uint256 seed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (seed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        voting.cancelElection(electionId);
+        ghostCancelled[electionId] = true;
+        ghostCancelledTotalVotes[electionId] = ghostTotalVotes[electionId];
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Extend an open election's voting window by 1-12 hours.
+    function extendVotingWindow(uint256 seed, uint256 hoursSeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (seed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (block.timestamp >= electionVotingEnd[electionId]) return;
+        uint256 newEnd = electionVotingEnd[electionId] + 1 hours + (hoursSeed % 11 hours);
+        voting.extendVotingWindow(electionId, newEnd);
+        electionVotingEnd[electionId] = newEnd;
         unchecked {
             ++actionsTaken;
         }

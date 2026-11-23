@@ -62,13 +62,14 @@ contract ZkVotingTest is Test {
         uint256 id = _createElection();
         assertEq(id, 1);
         assertEq(voting.electionCount(), 1);
-        (string memory title, string[] memory choices, bytes32 root,,,, bool finalized, uint256[] memory tallies, uint256 total) =
+        (string memory title, string[] memory choices, bytes32 root,,,, bool finalized, bool cancelled, uint256[] memory tallies, uint256 total) =
             voting.getElection(id);
         assertEq(title, "Best Mars Rover");
         assertEq(choices.length, 2);
         assertEq(choices[0], "Red Rover");
         assertEq(root, voterRoot);
         assertFalse(finalized);
+        assertFalse(cancelled);
         assertEq(tallies.length, 2);
         assertEq(total, 0);
     }
@@ -228,5 +229,129 @@ contract ZkVotingTest is Test {
     function test_setVerifierRejectsZeroAddress() public {
         vm.expectRevert(Ownable.ZeroAddress.selector);
         voting.setVerifier(MockVerifier(address(0)));
+    }
+
+    function test_cancelElectionBlocksVotesAndFinalize() public {
+        uint256 id = _createElection();
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+        voting.cancelElection(id);
+        (,,,,,,, bool cancelled,,) = voting.getElection(id);
+        assertTrue(cancelled);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionIsCancelled.selector, id));
+        voting.castVote(id, nullifier2, 1, proofA, proofB, proofC);
+        vm.warp(block.timestamp + 1 days + 1);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionIsCancelled.selector, id));
+        voting.finalize(id);
+        // The ballot cast before the cancel stays in the tally for the record.
+        (uint256[] memory tallies, uint256 total,,) = voting.results(id);
+        assertEq(tallies[0], 1);
+        assertEq(total, 1);
+    }
+
+    function test_cancelElectionRejectsDoubleCancelAndFinalized() public {
+        uint256 id = _createElection();
+        voting.cancelElection(id);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.AlreadyCancelled.selector, id));
+        voting.cancelElection(id);
+        uint256 id2 = _createElection();
+        vm.warp(block.timestamp + 1 days + 1);
+        voting.finalize(id2);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.AlreadyFinalized.selector, id2));
+        voting.cancelElection(id2);
+    }
+
+    function test_cancelElectionRejectsNonOwnerAndUnknown() public {
+        uint256 id = _createElection();
+        address stranger = makeAddr("stranger");
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.NotOwner.selector, stranger));
+        voting.cancelElection(id);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.cancelElection(99);
+    }
+
+    function test_extendVotingWindowMovesEndLater() public {
+        uint256 id = _createElection();
+        uint256 newEnd = block.timestamp + 3 days;
+        vm.expectEmit(true, false, false, true);
+        emit ZkVoting.VotingWindowExtended(id, newEnd);
+        voting.extendVotingWindow(id, newEnd);
+        (,,,,, uint256 votingEnd,,,,) = voting.getElection(id);
+        assertEq(votingEnd, newEnd);
+        // Votes still accepted in the extended window.
+        vm.warp(block.timestamp + 1 days + 1);
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.VotingNotEnded.selector, id));
+        voting.finalize(id);
+    }
+
+    function test_extendVotingWindowRejectsBackwardOrClosed() public {
+        uint256 id = _createElection();
+        uint256 end = block.timestamp + 1 days;
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidExtension.selector, id));
+        voting.extendVotingWindow(id, end);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidExtension.selector, id));
+        voting.extendVotingWindow(id, end - 1);
+        vm.warp(end + 1);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidExtension.selector, id));
+        voting.extendVotingWindow(id, end + 1 days);
+    }
+
+    function test_extendVotingWindowRejectsFinalizedOrCancelled() public {
+        uint256 id = _createElection();
+        voting.cancelElection(id);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionIsCancelled.selector, id));
+        voting.extendVotingWindow(id, block.timestamp + 5 days);
+        uint256 id2 = _createElection();
+        vm.warp(block.timestamp + 1 days + 1);
+        voting.finalize(id2);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.AlreadyFinalized.selector, id2));
+        voting.extendVotingWindow(id2, block.timestamp + 5 days);
+    }
+
+    function test_sameNullifierSpendsIndependentlyPerElection() public {
+        uint256 first = _createElection();
+        uint256 second = _createElection();
+        // The exact same nullifier value votes in both elections: the
+        // registry is keyed by (electionId, nullifier), so spending it
+        // in one never marks it spent in the other.
+        voting.castVote(first, nullifier1, 0, proofA, proofB, proofC);
+        voting.castVote(second, nullifier1, 1, proofA, proofB, proofC);
+        (uint256[] memory tallies1, uint256 total1,,) = voting.results(first);
+        (uint256[] memory tallies2, uint256 total2,,) = voting.results(second);
+        assertEq(total1, 1);
+        assertEq(tallies1[0], 1);
+        assertEq(total2, 1);
+        assertEq(tallies2[1], 1);
+        // But a second ballot with it in the SAME election still reverts.
+        vm.expectRevert(
+            abi.encodeWithSelector(NullifierRegistry.NullifierAlreadySpent.selector, first, nullifier1)
+        );
+        voting.castVote(first, nullifier1, 1, proofA, proofB, proofC);
+    }
+
+    function test_finalizeWithZeroVotesPicksFirstChoice() public {
+        uint256 id = _createElection();
+        vm.warp(block.timestamp + 1 days + 1);
+        voting.finalize(id);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(id);
+        assertEq(total, 0);
+        assertEq(tallies[0], 0);
+        assertEq(winner, 0);
+        assertTrue(finalized);
+    }
+
+    function test_createElectionAllowsDeadlineEqualToStart() public {
+        uint256 id = voting.createElection(
+            "Boundary", _choices(), voterRoot, block.timestamp, block.timestamp, block.timestamp + 1 days
+        );
+        assertEq(id, 1);
+    }
+
+    function test_readsOnUnknownElectionRevert() public {
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.getElection(99);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.results(99);
     }
 }

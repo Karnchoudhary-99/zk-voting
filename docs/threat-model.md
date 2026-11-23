@@ -1,0 +1,94 @@
+# Threat model — ZK Voting
+
+What this system protects, what it does not, and what it trusts. Written
+against the contracts in `src/` as they stand; anything marked as a
+limitation is a real gap, not a roadmap promise.
+
+## What is protected
+
+| Property | Mechanism |
+| --- | --- |
+| One voter, one ballot per election | Per-election nullifier (`keccak256(nullifierSecret, electionId)`), spent in `NullifierRegistry`; a replay reverts. |
+| Ballots are unlinkable to voters | The ballot carries only a nullifier, a choice and a proof. The proof shows the voter knows the secrets for *some* commitment in the voter root, without saying which one. |
+| The voter set is fixed per election | `voterRoot` is snapshotted at `createElection`; later registrations cannot change it. |
+| Results are final once finalized | `finalize` is one-way; tallies are immutable after it. |
+| A broken election can be stopped | `cancelElection` (owner-only, pre-finalize) blocks further ballots and finalization. |
+
+## Trust assumptions (read these first)
+
+1. **The election authority (contract owner) is trusted for setup.**
+   It chooses who registers, builds the voter root, creates elections,
+   and can cancel them or extend voting windows. A malicious authority
+   can register fake voters, exclude real ones, build a root over a
+   hand-picked set, or cancel an election it is losing. The contracts
+   cannot detect any of that — the root and the registry are just data
+   the authority supplies. The mitigation is transparency: the voter
+   set and root are public, so anyone can check the root against the
+   published commitments (see `tools/voter_tool.py` + `script/ExportRoot.s.sol`).
+2. **The proof verifier is only as good as its key.** `Groth16Verifier`
+   checks the real pairing equation, but it is deployed with a
+   placeholder trusted-setup key (see `README.md` — the key is
+   documented, not hidden). With that key, proofs are not sound: anyone
+   can forge a ballot that verifies. The `MockVerifier` used in tests
+   accepts everything by design. A production deployment must run a
+   real trusted setup and swap the verifier in via `setVerifier`.
+3. **Keccak, not Poseidon.** Commitments and nullifiers use keccak256,
+   which is cheap on-chain but expensive inside a SNARK circuit. The
+   scheme's structure is unchanged by swapping the hash, but until a
+   Poseidon-based circuit exists, the proof cannot be produced by a
+   real prover at all — the on-chain verification path is real, the
+   end-to-end proving path is not.
+4. **Time is `block.timestamp`.** Voting windows are enforced on
+   block timestamps, which validators can skew by seconds. That is
+   fine for day-long elections and wrong for second-precision ones.
+
+## What is NOT protected
+
+- **Vote privacy is about *who*, not *how*.** Ballots are public
+  on-chain: anyone can see that *some* voter chose option 1. What is
+  hidden is *which* registered voter it was. If an election has very
+  few voters, the anonymity set is tiny and the hiding is weak.
+- **No receipt-freeness — vote buying and coercion are possible.** A
+  voter can prove how they voted by revealing their secrets (or by
+  voting while the coercer watches). Nothing in the contracts prevents
+  this; it is a property of the scheme, not a bug to patch in a later
+  PR.
+- **The authority can see who registered.** Registration publishes
+  commitments, and the authority collects them — it knows the mapping
+  from voter to commitment at registration time (it has to, to build
+  the root). Unlinkability holds at *ballot* time, not at registration
+  time.
+- **No protection against a voter losing their secrets.** There is no
+  recovery: lose the secret and the nullifier secret, lose the vote.
+  The registry has no reset path, by design.
+- **Front-running is irrelevant here, griefing is cheap.** Ballots
+  carry no funds, so there is nothing to steal by front-running. A
+  spammer can submit invalid ballots, but each one pays its own gas
+  and reverts — the cost lands on the spammer, not the election.
+
+## Abuse cases the tests pin down
+
+- Double vote in one election → reverts (`NullifierAlreadySpent`);
+  the same nullifier value in a *different* election is fine
+  (nullifiers are scoped per election).
+- Voting before the window, after the window, or in a cancelled
+  election → reverts; finalizing before the end → reverts.
+- Finalized tallies never change; cancelled tallies stay frozen at
+  the cancel-time total; voting ends only move forward
+  (`test/ZkVotingInvariants.t.sol`, 9 invariants, fuzzed).
+- `setVerifier` to the zero address → reverts; a verifier swap is
+  the only way to move from the placeholder key to a real one, and it
+  is owner-only, so a compromised owner key can also swap in a
+  permissive verifier — owner-key security is out of scope for the
+  contracts and must be handled operationally (multisig).
+
+## Out of scope
+
+- The ZK circuit itself (not in this repo), the trusted-setup ceremony,
+  and the voter-facing client that builds proofs.
+- Sybil resistance at registration: the registry accepts any
+  commitment the authority submits; identity verification before
+  registration is an off-chain process.
+- Liveness of the authority: if the owner key is lost, no new
+  elections can be created and no election can be finalized or
+  cancelled. There is no backup owner.

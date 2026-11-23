@@ -9,11 +9,12 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 4,850 | 5,166 | 19,726 |
+| ZkVoting | 5,630 | 5,958 | 18,946 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
 | MockVerifier | 1,253 | 1,362 | 23,323 |
 | NullifierRegistry | 853 | 944 | 23,723 |
+| MerkleWrapper (script-only) | 1,224 | 1,253 | 23,352 |
 | Identity (library) | 85 | 135 | 24,491 |
 | Merkle (library) | 85 | 135 | 24,491 |
 
@@ -26,7 +27,9 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**2,887,152 gas** in one script run.
+**3,043,535 gas** in one script run. (`ZkVoting` grew by 780 bytes
+of runtime with the cancel/extend admin functions; deployment is
+up ~156k gas from the pre-admin 2,887,152.)
 
 ## Happy-path calls
 
@@ -35,18 +38,20 @@ included), so treat them as upper bounds on the call itself:
 
 | Flow | Snapshot test | Gas (test total) |
 | --- | --- | --- |
-| Create election | `test_createElectionStoresFields` | 245,907 |
-| Cast a ballot (MockVerifier) | `test_castVoteTalliesAndSpendsNullifier` | 439,605 |
-| Finalize (3 ballots, winner picked) | `test_finalizePicksWinner` | 555,991 |
-| Double-vote rejection | `test_castVoteRejectsDoubleVote` | 458,824 |
+| Create election | `test_createElectionStoresFields` | 246,232 |
+| Cast a ballot (MockVerifier) | `test_castVoteTalliesAndSpendsNullifier` | 439,794 |
+| Finalize (3 ballots, winner picked) | `test_finalizePicksWinner` | 556,545 |
+| Double-vote rejection | `test_castVoteRejectsDoubleVote` | 461,111 |
+| Cancel an election (1 ballot, then blocked vote + finalize) | `test_cancelElectionBlocksVotesAndFinalize` | 476,027 |
+| Extend the voting window | `test_extendVotingWindowMovesEndLater` | 448,160 |
 | Register a voter | `test_registerMarksVoterRegistered` | 85,074 |
 | Spend a nullifier | `test_spendMarksNullifierSpent` | 62,891 |
 
 ## Invariant fuzz cost
 
-`ZkVotingInvariantsTest`: 7 invariants, 256 runs x depth 100
+`ZkVotingInvariantsTest`: 9 invariants, 256 runs x depth 100
 (25,600 handler calls per invariant, 0 reverts). Full suite runs in
-~65s locally; the invariant suite dominates that time, as expected
+~80s locally; the invariant suite dominates that time, as expected
 for stateful fuzzing.
 
 ## Notes / honest limitations
