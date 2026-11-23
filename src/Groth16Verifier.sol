@@ -149,32 +149,12 @@ contract Groth16Verifier is IVerifier {
     ///   proof point off the curve) instead of reverting, so a malformed
     ///   proof is simply an invalid proof.
     function _pairing(G1Point[4] memory g1, G2Point[4] memory g2) internal view returns (bool) {
-        bytes memory input = abi.encodePacked(
-            g1[0].x,
-            g1[0].y,
-            g2[0].x[1],
-            g2[0].x[0],
-            g2[0].y[1],
-            g2[0].y[0],
-            g1[1].x,
-            g1[1].y,
-            g2[1].x[1],
-            g2[1].x[0],
-            g2[1].y[1],
-            g2[1].y[0],
-            g1[2].x,
-            g1[2].y,
-            g2[2].x[1],
-            g2[2].x[0],
-            g2[2].y[1],
-            g2[2].y[0],
-            g1[3].x,
-            g1[3].y,
-            g2[3].x[1],
-            g2[3].x[0],
-            g2[3].y[1],
-            g2[3].y[0]
-        );
+        // One (G1, G2) pair per precompile word-block: 6 words each.
+        // Built pair by pair to keep the stack shallow.
+        bytes memory input;
+        for (uint256 i = 0; i < 4; ++i) {
+            input = abi.encodePacked(input, g1[i].x, g1[i].y, g2[i].x[1], g2[i].x[0], g2[i].y[1], g2[i].y[0]);
+        }
         (bool success, bytes memory out) = address(0x08).staticcall(input);
         return success && out.length == 32 && abi.decode(out, (uint256)) == 1;
     }
