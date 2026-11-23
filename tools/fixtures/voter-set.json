@@ -1,0 +1,30 @@
+{
+  "count": 5,
+  "voters": [
+    {
+      "secret": "0x23b8c1e9392456de3eb13b9046685257bdd640fb06671ad11c80317fa3b1799d",
+      "nullifier_secret": "0x972a846916419f828b9d2434e465e150bd9c66b3ad3c2d6d1a3d1fa7bc8960a9",
+      "commitment": "0x138ac4a7502144bd9b66ffcac058c44c2331251e1ec2be50d72c056308717a08"
+    },
+    {
+      "secret": "0x9a1de644815ef6d13b8faa1837f8a88b17fc695a07a0ca6e0822e8f36c031199",
+      "nullifier_secret": "0x6b65a6a48b8148f6b38a088ca65ed389b74d0fb132e706298fadc1a606cb0fb3",
+      "commitment": "0x749b1c42569de9d791b4ae72a4465e5a96285eba738a6d8b14a35cdd63ed4969"
+    },
+    {
+      "secret": "0xc241330b01a9e71fde8a774bcf36d58b4737819096da1dac72ff5d2a386ecbe0",
+      "nullifier_secret": "0x371ecd7b27cd813047229389571aa8766c307511b2b9437a28df6ec4ce4a2bbd",
+      "commitment": "0xc4db65b7f6df99601c3cdcf2140272333bd19c3c9bfda7b24fd106a5e4b33f2f"
+    },
+    {
+      "secret": "0x5be6128e18c267976142ea7d17be31111a2a73ed562b0f79c37459eef50bea63",
+      "nullifier_secret": "0x759cde66bacfb3d00b1f9163ce9ff57f43b7a3a69a8dca03580d7b71d8f56413",
+      "commitment": "0xbda9b4c754bbfb6bf41fb5069fb309185cdb44b52fed28a488ab02b753d80030"
+    },
+    {
+      "secret": "0x4b0dbb418d5288f1142c3fe860e7a113ec1b8ca1f91e1d4c1ff49b7889463e85",
+      "nullifier_secret": "0x3139d32c93cd59bf5c941cf0dc98d2c1e2acf72f9e574f7aa0ee89aed453dd32",
+      "commitment": "0x0d2dea3b439a84e58d7e9116644ae8c56afb952bf2de020516655ff8741cf771"
+    }
+  ]
+}

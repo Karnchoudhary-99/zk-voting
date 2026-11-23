@@ -273,7 +273,7 @@ def voter_commitments(voters: list[dict]) -> list[bytes]:
 def save_voter_set(path: str, voters: list[dict]) -> None:
     """Write a voter set to ``path`` as JSON (see the format note above)."""
     with open(path, "w", encoding="utf-8") as handle:
-        json.dump({"voters": voters}, handle, indent=2)
+        json.dump({"count": len(voters), "voters": voters}, handle, indent=2)
         handle.write("\n")
 
 
