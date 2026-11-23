@@ -187,6 +187,23 @@ contract ZkVoting is Ownable {
         emit ElectionCancelled(electionId);
     }
 
+    /// @notice Extend an election's voting window to a later end time.
+    /// @dev Only forward, only while voting is still open, never after
+    ///   finalize or cancel. Used when turnout is low and the authority
+    ///   wants to give voters more time — the end can only move later,
+    ///   never earlier, so no cast ballot is ever cut off.
+    function extendVotingWindow(uint256 electionId, uint256 newVotingEnd) external onlyOwner {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.finalized) revert AlreadyFinalized(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (newVotingEnd <= election.votingEnd || block.timestamp >= election.votingEnd) {
+            revert InvalidExtension(electionId);
+        }
+        election.votingEnd = newVotingEnd;
+        emit VotingWindowExtended(electionId, newVotingEnd);
+    }
+
     /// @notice Point the voting contract at a new proof verifier.
     /// @dev Used to swap the placeholder verifier for the real
     ///   Groth16 verifier once the circuit's trusted-setup key exists.
