@@ -308,4 +308,50 @@ contract ZkVotingTest is Test {
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.AlreadyFinalized.selector, id2));
         voting.extendVotingWindow(id2, block.timestamp + 5 days);
     }
+
+    function test_sameNullifierSpendsIndependentlyPerElection() public {
+        uint256 first = _createElection();
+        uint256 second = _createElection();
+        // The exact same nullifier value votes in both elections: the
+        // registry is keyed by (electionId, nullifier), so spending it
+        // in one never marks it spent in the other.
+        voting.castVote(first, nullifier1, 0, proofA, proofB, proofC);
+        voting.castVote(second, nullifier1, 1, proofA, proofB, proofC);
+        (uint256[] memory tallies1, uint256 total1,,) = voting.results(first);
+        (uint256[] memory tallies2, uint256 total2,,) = voting.results(second);
+        assertEq(total1, 1);
+        assertEq(tallies1[0], 1);
+        assertEq(total2, 1);
+        assertEq(tallies2[1], 1);
+        // But a second ballot with it in the SAME election still reverts.
+        vm.expectRevert(
+            abi.encodeWithSelector(NullifierRegistry.NullifierAlreadySpent.selector, first, nullifier1)
+        );
+        voting.castVote(first, nullifier1, 1, proofA, proofB, proofC);
+    }
+
+    function test_finalizeWithZeroVotesPicksFirstChoice() public {
+        uint256 id = _createElection();
+        vm.warp(block.timestamp + 1 days + 1);
+        voting.finalize(id);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(id);
+        assertEq(total, 0);
+        assertEq(tallies[0], 0);
+        assertEq(winner, 0);
+        assertTrue(finalized);
+    }
+
+    function test_createElectionAllowsDeadlineEqualToStart() public {
+        uint256 id = voting.createElection(
+            "Boundary", _choices(), voterRoot, block.timestamp, block.timestamp, block.timestamp + 1 days
+        );
+        assertEq(id, 1);
+    }
+
+    function test_readsOnUnknownElectionRevert() public {
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.getElection(99);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.results(99);
+    }
 }
