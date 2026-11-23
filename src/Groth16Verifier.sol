@@ -112,8 +112,9 @@ contract Groth16Verifier is IVerifier {
 
     /// @notice G1 addition via precompile 0x06.
     function _add(G1Point memory p, G1Point memory q) internal view returns (bool success, G1Point memory r) {
-        (success, bytes memory out) = address(0x06).staticcall(abi.encodePacked(p.x, p.y, q.x, q.y));
-        if (success && out.length == 64) {
+        (bool ok, bytes memory out) = address(0x06).staticcall(abi.encodePacked(p.x, p.y, q.x, q.y));
+        success = ok && out.length == 64;
+        if (success) {
             (r.x, r.y) = abi.decode(out, (uint256, uint256));
         }
     }
@@ -124,8 +125,9 @@ contract Groth16Verifier is IVerifier {
         view
         returns (bool success, G1Point memory r)
     {
-        (success, bytes memory out) = address(0x07).staticcall(abi.encodePacked(p.x, p.y, scalar));
-        if (success && out.length == 64) {
+        (bool ok, bytes memory out) = address(0x07).staticcall(abi.encodePacked(p.x, p.y, scalar));
+        success = ok && out.length == 64;
+        if (success) {
             (r.x, r.y) = abi.decode(out, (uint256, uint256));
         }
     }
