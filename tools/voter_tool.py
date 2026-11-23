@@ -1,0 +1,136 @@
+"""Off-chain voter tooling for ZK Voting (project #40).
+
+Mirrors the on-chain scheme exactly, so the election authority can build
+voter sets, Merkle roots and proofs off-chain and hand them to the
+contracts without a node:
+
+* identity commitment: ``keccak256(abi.encode(secret, nullifierSecret))``
+  (see ``src/Identity.sol``)
+* ballot nullifier: ``keccak256(abi.encode(nullifierSecret, electionId))``
+* voter root: Merkle root over the commitments with sorted-pair hashing
+  and odd-leaf duplication (see ``src/Merkle.sol``)
+
+Keccak-256 here is the original Keccak padding (suffix ``0x01``), NOT
+NIST SHA-3 — the two differ, and the contracts use Keccak. The
+implementation below is dependency-free pure Python so the tool runs
+anywhere Python 3 runs; it is checked against on-chain values in
+``test_voter_tool.py`` and against the contracts in
+``test/OffchainTooling.t.sol``.
+
+Usage (from the repo root)::
+
+    python3 tools/voter_tool.py gen-identities --count 5 --seed 42 --out tools/fixtures/voter-set.json
+    python3 tools/voter_tool.py root --voters tools/fixtures/voter-set.json
+    python3 tools/voter_tool.py proof --voters tools/fixtures/voter-set.json --index 0
+    python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+
+__all__ = [
+    "keccak256",
+    "compute_commitment",
+    "compute_nullifier",
+    "matches_commitment",
+    "merkle_root",
+    "merkle_proof",
+    "verify_proof",
+    "generate_identity",
+    "generate_voter_set",
+    "save_voter_set",
+    "load_voter_set",
+    "audit_ballots",
+]
+
+# ---------------------------------------------------------------------------
+# Keccak-256 (pure Python, FIPS 202 / original Keccak padding)
+# ---------------------------------------------------------------------------
+
+_MASK64 = (1 << 64) - 1
+
+# Rotation offsets r[x][y] for the Rho step, lane index x + 5*y.
+_ROTATION_OFFSETS = [
+    0, 1, 62, 28, 27,
+    36, 44, 6, 55, 20,
+    3, 10, 43, 25, 39,
+    41, 45, 15, 21, 8,
+    18, 2, 61, 56, 14,
+]
+
+# Round constants for the Iota step (24 rounds).
+_ROUND_CONSTANTS = [
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808A,
+    0x8000000080008000, 0x000000000000808B, 0x0000000080000001,
+    0x8000000080008081, 0x8000000000008009, 0x000000000000008A,
+    0x0000000000000088, 0x0000000080008009, 0x000000008000000A,
+    0x000000008000808B, 0x800000000000008B, 0x8000000000008089,
+    0x8000000000008003, 0x8000000000008002, 0x8000000000000080,
+    0x000000000000800A, 0x800000008000000A, 0x8000000080008081,
+    0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+]
+
+
+def _rol(value: int, shift: int) -> int:
+    return ((value << shift) | (value >> (64 - shift))) & _MASK64
+
+
+def _keccak_f1600(state: list[int]) -> list[int]:
+    """The Keccak-f[1600] permutation, in place on 25 lanes."""
+    for rc in _ROUND_CONSTANTS:
+        # Theta
+        column = [state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20] for x in range(5)]
+        delta = [column[(x + 4) % 5] ^ _rol(column[(x + 1) % 5], 1) for x in range(5)]
+        for x in range(5):
+            for y in range(5):
+                state[x + 5 * y] ^= delta[x]
+        # Rho + Pi
+        moved = [0] * 25
+        for x in range(5):
+            for y in range(5):
+                moved[y + 5 * ((2 * x + 3 * y) % 5)] = _rol(
+                    state[x + 5 * y], _ROTATION_OFFSETS[x + 5 * y]
+                )
+        # Chi
+        for x in range(5):
+            for y in range(5):
+                state[x + 5 * y] = moved[x + 5 * y] ^ (
+                    (~moved[(x + 1) % 5 + 5 * y]) & moved[(x + 2) % 5 + 5 * y]
+                )
+        # Iota
+        state[0] ^= rc
+    return state
+
+
+def keccak256(data: bytes) -> bytes:
+    """Return the Keccak-256 digest of ``data`` (original Keccak padding).
+
+    Rate is 136 bytes (1088 bits); the digest is the first 32 bytes of
+    the squeezed state, little-endian per lane.
+    """
+    state = [0] * 25
+    # Pad: append 0x01, then 0x00 bytes, then set the top bit of the last
+    # byte of the final block (pad10*1).
+    padded = bytearray(data)
+    padded.append(0x01)
+    while len(padded) % 136 != 135:
+        padded.append(0x00)
+    padded.append(0x80)
+    for offset in range(0, len(padded), 136):
+        block = padded[offset:offset + 136]
+        for i in range(17):
+            lane = int.from_bytes(block[8 * i:8 * i + 8], "little")
+            state[i] ^= lane
+        _keccak_f1600(state)
+    return b"".join(state[i].to_bytes(8, "little") for i in range(4))
+
+
+def _u256(value: int) -> bytes:
+    """Encode a uint256 exactly like Solidity ``abi.encode`` (32-byte BE)."""
+    if not 0 <= value < (1 << 256):
+        raise ValueError("value %r is not a uint256" % (value,))
+    return value.to_bytes(32, "big")
