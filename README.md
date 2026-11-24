@@ -337,6 +337,22 @@ Deploy the registries (simulation without `--broadcast`):
 forge script script/Deploy.s.sol
 ```
 
+Create an election from the command line — plan it with the voter
+tool (it computes the root and prints the exact command), then run
+the script it prints:
+
+```bash
+python3 tools/voter_tool.py plan-election --voters tools/fixtures/voter-set.json \
+  --title "Best Mars Rover" --choices "Red Rover,Blue Rover" --start +1h --end +25h
+TITLE='Best Mars Rover' CHOICES='Red Rover,Blue Rover' VOTER_ROOT='0x...' \
+  MODE='single' REGISTRATION_DEADLINE='...' VOTING_START='...' VOTING_END='...' \
+  forge script script/CreateElection.s.sol
+# election created:  1
+```
+
+See `docs/operator-runbook.md` for the full operator flow
+(registration, root cross-check, voting, finalize, audit).
+
 Run the end-to-end voting demo — registers 3 sample voters, creates an
 election with a quorum of 2, casts two ballots, shows the double-vote rejection, then
 finalizes and prints the tally:
@@ -380,7 +396,7 @@ nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (48),
 approval voting (15), ranked voting (16), weighted voting (18),
 off-chain tooling cross-check (5),
 system invariants (13, stateful fuzz:
-256 runs x depth 100); plus 51 pytest tests for the Python tooling.
+256 runs x depth 100); plus 56 pytest tests for the Python tooling.
 
 ## License
 
