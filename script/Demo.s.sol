@@ -17,13 +17,14 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///   2. the authority batch-registers the three commitments and builds
 ///      the voter root over them;
 ///   3. the authority creates an election ("Best Mars Rover") with that
-///      root and an open voting window;
+///      root, opening in an hour, and sets a quorum of 2 ballots;
 ///   4. voter 1 casts a ballot with the election-1 nullifier — the proof
 ///      is accepted by the MockVerifier (a test double; the real
 ///      Groth16 verifier needs the circuit's trusted-setup key);
 ///   5. voter 1 tries to vote again — the same nullifier is rejected;
 ///   6. voter 2 votes for the other choice, the window closes, the
-///      election is finalized, and the tally is printed.
+///      election is finalized (turnout 2 meets the quorum of 2), and
+///      the tally is printed.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -72,10 +73,19 @@ contract Demo is Script {
             voterRoot,
             IVerifier(address(0)),
             block.timestamp,
-            block.timestamp,
-            block.timestamp + 1 hours
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
         );
         console.log("election created:      ", electionId);
+
+        // A quorum of 2: the election only counts if at least two of
+        // the three voters show up. Set before the window opens —
+        // after that the bar is frozen.
+        voting.setQuorum(ELECTION_ID, 2);
+        console.log("quorum set:            ", voting.quorumOf(ELECTION_ID));
+
+        // The window opens in an hour.
+        vm.warp(block.timestamp + 1 hours + 1);
 
         // Voter 1's ballot: the nullifier for election 1. It reveals
         // nothing about which of the three commitments voted.
@@ -95,13 +105,14 @@ contract Demo is Script {
         voting.castVote(ELECTION_ID, nullifier2, 1, proofA, proofB, proofC);
         console.log("ballots in election 1: ", nullifiers.spentCount(ELECTION_ID));
 
-        // Close the window and finalize.
+        // Close the window and finalize: 2 ballots meet the quorum of 2.
         vm.warp(block.timestamp + 1 hours + 1);
         voting.finalize(ELECTION_ID);
         (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(ELECTION_ID);
         console.log("final tally Red Rover: ", tallies[0]);
         console.log("final tally Blue Rover:", tallies[1]);
         console.log("total votes:           ", total);
+        console.log("quorum met:            ", voting.quorumMet(ELECTION_ID));
         console.log("winning choice:        ", winner);
         console.log("finalized:             ", finalized);
 
