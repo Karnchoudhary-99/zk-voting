@@ -29,12 +29,18 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      same three voters through `castApprovalVote`: voter 1 approves
 ///      Red + Green, voter 2 approves Blue + Green, and Green wins
 ///      with 2 approvals from 2 ballots.
+///   8. a ranked election ("Best Mars Rover — ranked") runs the same
+///      three voters through `castRankedVote`: voter 1 ranks Blue >
+///      Green > Red, voter 2 ranks Green > Blue > Red, voter 3 ranks
+///      Red > Blue > Green, and Blue wins with 4 Borda points from
+///      3 ballots.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
 contract Demo is Script {
     uint256 internal constant ELECTION_ID = 1;
     uint256 internal constant APPROVAL_ELECTION_ID = 2;
+    uint256 internal constant RANKED_ELECTION_ID = 3;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -127,6 +133,10 @@ contract Demo is Script {
         // — one ballot per identity per election.
         _approvalDemo(voting, nullifiers, voterRoot);
 
+        // Ranked election over the same voters: each ballot ranks all
+        // three choices, and the tallies are Borda scores.
+        _rankedDemo(voting, nullifiers, voterRoot);
+
         vm.stopBroadcast();
     }
 
@@ -170,5 +180,62 @@ contract Demo is Script {
         console.log("approval total votes:  ", total);
         console.log("approval winner:       ", winner);
         console.log("approval finalized:    ", finalized);
+    }
+
+    /// @notice Ranked-election half of the demo, split out for the same
+    ///   stack reason as `_approvalDemo`: voter 1 ranks Blue > Green >
+    ///   Red, voter 2 ranks Green > Blue > Red, voter 3 ranks Red >
+    ///   Blue > Green, and Blue wins with 4 Borda points from 3 ballots
+    ///   (Red 2, Green 3 — each ballot hands out 2 + 1 + 0 = 3 points).
+    function _rankedDemo(ZkVoting voting, NullifierRegistry nullifiers, bytes32 voterRoot) internal {
+        string[] memory rankedChoices = new string[](3);
+        rankedChoices[0] = "Red Rover";
+        rankedChoices[1] = "Blue Rover";
+        rankedChoices[2] = "Green Rover";
+        uint256 rankedId = voting.createRankedElection(
+            "Best Mars Rover - ranked",
+            rankedChoices,
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 hours
+        );
+        console.log("ranked election:       ", rankedId);
+        require(
+            voting.electionMode(rankedId) == ZkVoting.VotingMode.Ranked, "demo: ranked election not ranked mode"
+        );
+
+        uint256[] memory ranking1 = new uint256[](3);
+        ranking1[0] = 1;
+        ranking1[1] = 2;
+        ranking1[2] = 0;
+        bytes32 rankedNullifier1 = Identity.computeNullifier(0xB001, RANKED_ELECTION_ID);
+        voting.castRankedVote(RANKED_ELECTION_ID, rankedNullifier1, ranking1, proofA, proofB, proofC);
+
+        uint256[] memory ranking2 = new uint256[](3);
+        ranking2[0] = 2;
+        ranking2[1] = 1;
+        ranking2[2] = 0;
+        bytes32 rankedNullifier2 = Identity.computeNullifier(0xB002, RANKED_ELECTION_ID);
+        voting.castRankedVote(RANKED_ELECTION_ID, rankedNullifier2, ranking2, proofA, proofB, proofC);
+
+        uint256[] memory ranking3 = new uint256[](3);
+        ranking3[0] = 0;
+        ranking3[1] = 1;
+        ranking3[2] = 2;
+        bytes32 rankedNullifier3 = Identity.computeNullifier(0xB003, RANKED_ELECTION_ID);
+        voting.castRankedVote(RANKED_ELECTION_ID, rankedNullifier3, ranking3, proofA, proofB, proofC);
+        console.log("ranked ballots:        ", nullifiers.spentCount(RANKED_ELECTION_ID));
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(RANKED_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(RANKED_ELECTION_ID);
+        console.log("ranked tally Red:      ", tallies[0]);
+        console.log("ranked tally Blue:     ", tallies[1]);
+        console.log("ranked tally Green:    ", tallies[2]);
+        console.log("ranked total votes:    ", total);
+        console.log("ranked winner:         ", winner);
+        console.log("ranked finalized:      ", finalized);
     }
 }
