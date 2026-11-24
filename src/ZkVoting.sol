@@ -26,6 +26,14 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   change the election's root: an election's voter set is fixed at
 ///   creation, which is what makes the tally auditable.
 ///
+///   Each election pins its own verifier at creation (pass
+///   `address(0)` to use the contract-wide default). Pinning matters
+///   because circuits get upgraded: voters build proofs against one
+///   circuit version, and a mid-election verifier swap would strand
+///   their proofs. The owner may still fix a misconfigured verifier
+///   with `setElectionVerifier`, but only before the voting window
+///   opens — once ballots can be cast, the verifier is frozen.
+///
 ///   Time model: `registrationDeadline` is when registration for the
 ///   election closes, `votingStart`/`votingEnd` bound the ballot window,
 ///   and `finalize` may only run after `votingEnd`. The authority calls
@@ -41,6 +49,7 @@ contract ZkVoting is Ownable {
         string title;
         string[] choices;
         bytes32 voterRoot;
+        IVerifier verifier;
         uint256 registrationDeadline;
         uint256 votingStart;
         uint256 votingEnd;
@@ -64,6 +73,7 @@ contract ZkVoting is Ownable {
     event ElectionCancelled(uint256 indexed electionId);
     event VotingWindowExtended(uint256 indexed electionId, uint256 newVotingEnd);
     event VerifierUpdated(address indexed verifier);
+    event ElectionVerifierUpdated(uint256 indexed electionId, address indexed verifier);
 
     error InvalidChoiceCount(uint256 count);
     error ZeroVoterRoot();
@@ -79,6 +89,7 @@ contract ZkVoting is Ownable {
     error ElectionIsCancelled(uint256 electionId);
     error InvalidExtension(uint256 electionId);
     error VotingNotEnded(uint256 electionId);
+    error VotingAlreadyOpen(uint256 electionId);
 
     constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
         if (address(verifier_) == address(0) || address(nullifierRegistry_) == address(0)) revert ZeroAddress();
@@ -89,10 +100,14 @@ contract ZkVoting is Ownable {
     /// @notice Create an election with a snapshotted voter root.
     /// @dev The voter root must already cover every voter allowed in
     ///   this election; registrations after creation do not affect it.
+    ///   Pass `address(0)` as `verifier_` to pin the current default
+    ///   verifier; pass an explicit verifier to pin a different
+    ///   circuit version for this election only.
     function createElection(
         string calldata title,
         string[] calldata choices,
         bytes32 voterRoot,
+        IVerifier verifier_,
         uint256 registrationDeadline,
         uint256 votingStart,
         uint256 votingEnd
@@ -114,6 +129,7 @@ contract ZkVoting is Ownable {
             election.choices.push(choices[i]);
         }
         election.voterRoot = voterRoot;
+        election.verifier = address(verifier_) == address(0) ? verifier : verifier_;
         election.registrationDeadline = registrationDeadline;
         election.votingStart = votingStart;
         election.votingEnd = votingEnd;
@@ -146,7 +162,7 @@ contract ZkVoting is Ownable {
         input[1] = uint256(nullifier);
         input[2] = electionId;
         input[3] = choice;
-        if (!verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
+        if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
 
         nullifierRegistry.spendNullifier(electionId, nullifier);
         unchecked {
@@ -205,12 +221,40 @@ contract ZkVoting is Ownable {
     }
 
     /// @notice Point the voting contract at a new proof verifier.
-    /// @dev Used to swap the placeholder verifier for the real
-    ///   Groth16 verifier once the circuit's trusted-setup key exists.
+    /// @dev This changes the DEFAULT verifier: only elections created
+    ///   after the call pin it (or pass `address(0)`). Elections
+    ///   already created keep the verifier they were pinned with, so
+    ///   a circuit upgrade never strands in-flight ballots. To change
+    ///   one election's verifier before it opens, use
+    ///   `setElectionVerifier`.
     function setVerifier(IVerifier verifier_) external onlyOwner {
         if (address(verifier_) == address(0)) revert ZeroAddress();
         verifier = verifier_;
         emit VerifierUpdated(address(verifier_));
+    }
+
+    /// @notice Replace one election's pinned verifier before it opens.
+    /// @dev Only before `votingStart`: once ballots can be cast the
+    ///   verifier is frozen, so voters' proofs are never invalidated
+    ///   mid-election. Used to fix a misconfigured pin, or to move an
+    ///   election onto a newer circuit version while it is still
+    ///   being set up.
+    function setElectionVerifier(uint256 electionId, IVerifier verifier_) external onlyOwner {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.finalized) revert AlreadyFinalized(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (block.timestamp >= election.votingStart) revert VotingAlreadyOpen(electionId);
+        if (address(verifier_) == address(0)) revert ZeroAddress();
+        election.verifier = verifier_;
+        emit ElectionVerifierUpdated(electionId, address(verifier_));
+    }
+
+    /// @notice The verifier pinned to one election.
+    function electionVerifier(uint256 electionId) external view returns (IVerifier) {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        return election.verifier;
     }
 
     /// @notice Number of elections created so far.
@@ -219,6 +263,9 @@ contract ZkVoting is Ownable {
     }
 
     /// @notice Full details of one election.
+    /// @dev The pinned verifier is not part of this tuple — read it
+    ///   with `electionVerifier`. (Eleven return values overflow the
+    ///   EVM stack, so the verifier gets its own getter.)
     function getElection(uint256 electionId)
         external
         view

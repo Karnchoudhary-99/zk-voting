@@ -4,6 +4,7 @@ pragma solidity 0.8.24;
 import {Script, console} from "forge-std/Script.sol";
 import {Identity} from "../src/Identity.sol";
 import {Merkle} from "../src/Merkle.sol";
+import {IVerifier} from "../src/IVerifier.sol";
 import {MockVerifier} from "../src/MockVerifier.sol";
 import {NullifierRegistry} from "../src/NullifierRegistry.sol";
 import {VoterRegistry} from "../src/VoterRegistry.sol";
@@ -66,7 +67,13 @@ contract Demo is Script {
         choices[0] = "Red Rover";
         choices[1] = "Blue Rover";
         uint256 electionId = voting.createElection(
-            "Best Mars Rover", choices, voterRoot, block.timestamp, block.timestamp, block.timestamp + 1 hours
+            "Best Mars Rover",
+            choices,
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 hours
         );
         console.log("election created:      ", electionId);
 
