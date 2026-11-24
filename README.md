@@ -124,8 +124,12 @@ ghost pin.
   `verify`), and an offline tally audit from ballot lists (flags
   duplicate nullifiers and out-of-range choices), plus
   `audit-results`, which checks an exported election against its
-  ballots and voter set (see below). See `tools/README.md` for the
-  worked end-to-end example.
+  ballots and voter set (see below), and `simulate-election`, which
+  runs a whole election off-chain — voter set, root, shuffled ballots
+  at a chosen turnout, recomputed tally, ballot receipts, and the
+  full 8-check audit — so the authority can dry-run an election and
+  demos can run one without touching a chain. See `tools/README.md`
+  for the worked end-to-end example.
 - `script/ExportRoot.s.sol` — recompute any voter set's root with the
   on-chain Merkle library before creating the election, so a
   tool/contract mismatch is caught early.
@@ -227,7 +231,7 @@ forge script script/Demo.s.sol
 98 Foundry tests green: identity scheme (8), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (39),
 off-chain tooling cross-check (3), system invariants (10, stateful fuzz:
-256 runs x depth 100); plus 20 pytest tests for the Python tooling.
+256 runs x depth 100); plus 25 pytest tests for the Python tooling.
 
 ## License
 
