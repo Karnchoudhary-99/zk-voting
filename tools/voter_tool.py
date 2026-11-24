@@ -22,6 +22,8 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py gen-identities --count 5 --seed 42 --out tools/fixtures/voter-set.json
     python3 tools/voter_tool.py gen-identities --count 5 --seed 42 --random-weights --out weighted-voters.json
     python3 tools/voter_tool.py weighted-leaf --commitment 0x... --weight 3
+    python3 tools/voter_tool.py plan-election --voters tools/fixtures/voter-set.json \\
+        --title "Best Mars Rover" --choices "Red Rover,Blue Rover" --start +1h --end +25h
     python3 tools/voter_tool.py root --voters tools/fixtures/voter-set.json
     python3 tools/voter_tool.py proof --voters tools/fixtures/voter-set.json --index 0
     python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
@@ -36,7 +38,9 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import sys
+import time
 
 __all__ = [
     "keccak256",
@@ -56,6 +60,7 @@ __all__ = [
     "audit_ballots",
     "audit_results",
     "simulate_election",
+    "plan_election",
     "compute_receipt",
     "receipt_for_ballot",
 ]
@@ -761,6 +766,115 @@ def simulate_election(
     }
 
 # ---------------------------------------------------------------------------
+# Election planning (operator flow: voter set -> CreateElection script)
+# ---------------------------------------------------------------------------
+
+_TIME_UNITS = {"m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+def _parse_time(value: int | str, now: int) -> int:
+    """Parse a time argument into a unix timestamp.
+
+    An integer (or integer string) is a unix timestamp as-is; a
+    relative value like ``"+1h"``, ``"+30m"``, ``"+2d"`` or ``"+1w"``
+    means that far from ``now``. Relative times are how an operator
+    normally plans an election ("open in an hour, close in a day").
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    text = str(value).strip()
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    match = re.fullmatch(r"\+(\d+)([mhdw])", text)
+    if not match:
+        raise ValueError("time %r must be a unix timestamp or +<n>m/h/d/w" % (value,))
+    return now + int(match.group(1)) * _TIME_UNITS[match.group(2)]
+
+
+def plan_election(
+    voters: list[dict],
+    title: str,
+    choices: list[str],
+    mode: str = "single",
+    start: int | str = "+1h",
+    end: int | str = "+25h",
+    registration_deadline: int | str | None = None,
+    verifier: str | None = None,
+    now: int | None = None,
+) -> dict:
+    """Plan an election from a voter set: root, window and script command.
+
+    Computes the voter root (over the weighted leaves when
+    ``mode`` is ``"weighted"``, over the bare commitments otherwise),
+    validates the same rules ``ZkVoting`` enforces — 2-16 non-empty
+    choices, a window that opens after registration closes and ends
+    in the future — and returns the plan as a dict, including the
+    ``forge script`` command that creates the election
+    (``script/CreateElection.s.sol`` reads the same values from the
+    environment). The plan is what the operator reviews before
+    creating the election: the root is the commitment to the voter
+    set, so check it against the published set before broadcasting.
+    """
+    if mode not in ("single", "approval", "ranked", "weighted"):
+        raise ValueError("mode must be 'single', 'approval', 'ranked' or 'weighted', got %r" % (mode,))
+    if not title or not title.strip():
+        raise ValueError("title must not be empty")
+    if not 2 <= len(choices) <= 16:
+        raise ValueError("an election needs 2-16 choices, got %d" % len(choices))
+    if any(not c or not c.strip() for c in choices):
+        raise ValueError("choices must be non-empty strings, got %r" % (choices,))
+    if verifier is not None and not re.fullmatch(r"0x[0-9a-fA-F]{40}", verifier):
+        raise ValueError("verifier must be a 0x address, got %r" % (verifier,))
+
+    now = int(time.time()) if now is None else now
+    voting_start = _parse_time(start, now)
+    voting_end = _parse_time(end, now)
+    deadline = _parse_time(registration_deadline, now) if registration_deadline is not None else voting_start
+    if deadline > voting_start:
+        raise ValueError("registration deadline (%d) is after the voting start (%d)" % (deadline, voting_start))
+    if voting_start >= voting_end:
+        raise ValueError("voting start (%d) must be before voting end (%d)" % (voting_start, voting_end))
+    if voting_end <= now:
+        raise ValueError("voting end (%d) is in the past" % (voting_end,))
+
+    root = (
+        merkle_root(voter_weighted_leaves(voters))
+        if mode == "weighted"
+        else merkle_root(voter_commitments(voters))
+    )
+    env = {
+        "TITLE": title,
+        "CHOICES": ",".join(choices),
+        "VOTER_ROOT": "0x" + root.hex(),
+        "MODE": mode,
+        "REGISTRATION_DEADLINE": str(deadline),
+        "VOTING_START": str(voting_start),
+        "VOTING_END": str(voting_end),
+    }
+    if verifier is not None:
+        env["VERIFIER"] = verifier
+    command = " ".join("%s=%s" % (key, _shell_quote(value)) for key, value in env.items())
+    command += " forge script script/CreateElection.s.sol"
+    return {
+        "title": title,
+        "choices": list(choices),
+        "mode": mode,
+        "voter_root": "0x" + root.hex(),
+        "voters": len(voters),
+        "registration_deadline": deadline,
+        "voting_start": voting_start,
+        "voting_end": voting_end,
+        "verifier": verifier,
+        "forge_command": command,
+    }
+
+
+def _shell_quote(value: str) -> str:
+    """Quote one env value for the shell (single quotes, escaped)."""
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -872,6 +986,21 @@ def main(argv: list[str] | None = None) -> int:
     simulate.add_argument("--voters-out", required=True, help="where to write the voter-set JSON")
     simulate.add_argument("--ballots-out", required=True, help="where to write the ballots JSON")
 
+    plan = sub.add_parser(
+        "plan-election",
+        help="plan an election from a voter set: root, window and the forge script command",
+    )
+    plan.add_argument("--voters", required=True, help="voter-set JSON file")
+    plan.add_argument("--title", required=True)
+    plan.add_argument("--choices", required=True, help="comma-separated choices, e.g. 'Red Rover,Blue Rover'")
+    plan.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                      help="voting mode (default single; weighted builds the root over weighted leaves)")
+    plan.add_argument("--start", default="+1h", help="voting start: unix timestamp or +<n>m/h/d/w (default +1h)")
+    plan.add_argument("--end", default="+25h", help="voting end: unix timestamp or +<n>m/h/d/w (default +25h)")
+    plan.add_argument("--registration-deadline", default=None,
+                      help="registration deadline: unix timestamp or +<n>m/h/d/w (default: voting start)")
+    plan.add_argument("--verifier", default=None, help="0x address of the verifier to pin (default: contract default)")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "gen-identities":
@@ -956,6 +1085,17 @@ def main(argv: list[str] | None = None) -> int:
                 "audit_checks": result["audit"]["checks"],
             }, indent=2))
             return 0 if result["audit"]["valid"] else 1
+        elif args.command == "plan-election":
+            voters = load_voter_set(args.voters)
+            choices = [c.strip() for c in args.choices.split(",")]
+            result = plan_election(
+                voters, args.title, choices, mode=args.mode,
+                start=args.start, end=args.end,
+                registration_deadline=args.registration_deadline,
+                verifier=args.verifier,
+            )
+            print(json.dumps(result, indent=2))
+            return 0
     except (ValueError, IndexError, FileNotFoundError, json.JSONDecodeError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
