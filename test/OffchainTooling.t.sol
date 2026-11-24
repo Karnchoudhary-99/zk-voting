@@ -62,4 +62,26 @@ contract OffchainToolingTest is Test {
             assertTrue(Merkle.verifyProof(root, leaf, proof), "proof failed for voter");
         }
     }
+
+    /// @notice The Python weighted leaf matches the contract's, for the
+    ///   fixed first identity at weight 3 (pinned in
+    ///   `tools/test_voter_tool.py` as `WEIGHTED_LEAF_1_W3`).
+    function test_pythonWeightedLeafMatchesOnChain() public pure {
+        bytes32 commitment = 0x6ea304d6a32f6c5aa6ecd3992a3222eed50c246383d57f3cb9ea039f5ce3ef10;
+        bytes32 expected = 0xc17b516d6661df21ef9e0521f683be497e2abbcefaadd05915ae32aef316acbe;
+        assertEq(Identity.computeWeightedLeaf(commitment, 3), expected);
+    }
+
+    /// @notice The Python bound (choice, weight) input matches the
+    ///   contract's binding: keccak256(choice, weight) reduced modulo
+    ///   the alt_bn128 scalar field (pinned in the pytest suite as
+    ///   `BOUND_0_W3` / `BOUND_1_W2`).
+    function test_pythonBoundChoiceWeightMatchesOnChain() public pure {
+        uint256 scalarField =
+            21888242871839275222246405745257275088548364400416034343698204186575808495617;
+        uint256 bound03 = uint256(keccak256(abi.encode(uint256(0), uint256(3)))) % scalarField;
+        assertEq(bound03, 2577630772108221013586040361252492008018693695147191812427360132165073972990);
+        uint256 bound12 = uint256(keccak256(abi.encode(uint256(1), uint256(2)))) % scalarField;
+        assertEq(bound12, 17856212038068422348937662473302114032147350344021172871924595963388108456668);
+    }
 }
