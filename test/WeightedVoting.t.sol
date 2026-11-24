@@ -199,4 +199,84 @@ contract WeightedVotingTest is Test {
         assertEq(winner, 0);
         assertTrue(finalized);
     }
+
+    function test_zeroWeightReverts() public {
+        uint256 id = _createWeightedElection();
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ZeroWeight.selector, id));
+        voting.castWeightedVote(id, nullifier1, 0, 0, proofA, proofB, proofC);
+        // The nullifier was not spent: the same identity can still vote
+        // with a real weight.
+        assertFalse(nullifiers.isSpent(id, nullifier1));
+        voting.castWeightedVote(id, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
+        (uint256[] memory tallies,,,) = voting.results(id);
+        assertEq(tallies[0], WEIGHT_1);
+    }
+
+    function test_weightedVoteOnSingleElectionRevertsWrongMode() public {
+        uint256 single = _createSingleElection();
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.WrongVotingMode.selector, single));
+        voting.castWeightedVote(single, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
+    }
+
+    function test_singleVoteOnWeightedElectionRevertsWrongMode() public {
+        uint256 id = _createWeightedElection();
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.WrongVotingMode.selector, id));
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.WrongVotingMode.selector, id));
+        voting.castApprovalVote(id, nullifier1, 1, proofA, proofB, proofC);
+        uint256[] memory ranking = new uint256[](3);
+        ranking[0] = 0;
+        ranking[1] = 1;
+        ranking[2] = 2;
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.WrongVotingMode.selector, id));
+        voting.castRankedVote(id, nullifier1, ranking, proofA, proofB, proofC);
+    }
+
+    function test_doubleWeightedVoteReverts() public {
+        uint256 id = _createWeightedElection();
+        voting.castWeightedVote(id, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
+        // Same identity, same election: the nullifier is already spent,
+        // even for a different choice or weight.
+        vm.expectRevert(
+            abi.encodeWithSelector(NullifierRegistry.NullifierAlreadySpent.selector, id, nullifier1)
+        );
+        voting.castWeightedVote(id, nullifier1, 1, WEIGHT_2, proofA, proofB, proofC);
+    }
+
+    function test_weightedVoteInvalidChoiceReverts() public {
+        uint256 id = _createWeightedElection();
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidChoice.selector, 3));
+        voting.castWeightedVote(id, nullifier1, 3, WEIGHT_1, proofA, proofB, proofC);
+    }
+
+    function test_weightedVoteZeroNullifierReverts() public {
+        uint256 id = _createWeightedElection();
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ZeroNullifier.selector));
+        voting.castWeightedVote(id, bytes32(0), 0, WEIGHT_1, proofA, proofB, proofC);
+    }
+
+    function test_weightedVoteBeforeWindowReverts() public {
+        uint256 id = _createWeightedElectionOpeningLater();
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.VotingNotOpen.selector, id));
+        voting.castWeightedVote(id, _nullifier(0xB001, id), 0, WEIGHT_1, proofA, proofB, proofC);
+    }
+
+    function test_weightedVoteAfterWindowReverts() public {
+        uint256 id = _createWeightedElection();
+        vm.warp(block.timestamp + 1 days + 1);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.VotingClosed.selector, id));
+        voting.castWeightedVote(id, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
+    }
+
+    function test_weightedVoteOnUnknownElectionReverts() public {
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.castWeightedVote(99, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
+    }
+
+    function test_weightedVoteOnCancelledElectionReverts() public {
+        uint256 id = _createWeightedElection();
+        voting.cancelElection(id);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionIsCancelled.selector, id));
+        voting.castWeightedVote(id, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
+    }
 }
