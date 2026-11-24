@@ -13,7 +13,7 @@ limitation is a real gap, not a roadmap promise.
 | The voter set is fixed per election | `voterRoot` is snapshotted at `createElection`; later registrations cannot change it. |
 | Results are final once finalized | `finalize` is one-way; tallies are immutable after it. |
 | A broken election can be stopped | `cancelElection` (owner-only, pre-finalize) blocks further ballots and finalization. |
-| Ballots are counted under the rules the election was created with | Each election pins its voting mode (`Single` or `Approval`) at creation; the mode never changes, and `castVote` / `castApprovalVote` each reject the other mode (`WrongVotingMode`). |
+| Ballots are counted under the rules the election was created with | Each election pins its voting mode (`Single`, `Approval` or `Ranked`) at creation; the mode never changes, and `castVote` / `castApprovalVote` / `castRankedVote` each reject the other modes (`WrongVotingMode`). |
 
 ## Trust assumptions (read these first)
 
@@ -91,10 +91,21 @@ limitation is a real gap, not a roadmap promise.
   → reverts (`InvalidApprovals`); `castVote` on an approval election
   and `castApprovalVote` on a single-choice election → revert
   (`WrongVotingMode`); the fuzz pins the mode per election
-  (`invariant_approvalModeMatchesGhost`, 13 invariants, fuzzed) and
+  (`invariant_votingModeMatchesGhost`, 13 invariants, fuzzed) and
   checks approval tally arithmetic — tallies sum to between
   `totalVotes` and `totalVotes * choices`, no tally above
   `totalVotes`.
+- Ranked ballots: a ranking that is short, repeats a choice, or names
+  an out-of-range choice → reverts (`InvalidRanking`); `castVote` /
+  `castApprovalVote` on a ranked election and `castRankedVote` on a
+  single-choice or approval election → revert (`WrongVotingMode`);
+  the fuzz pins the mode per election (`invariant_votingModeMatchesGhost`)
+  and checks ranked tally arithmetic — tallies are Borda scores that
+  sum to `totalVotes * choices * (choices - 1) / 2`, no tally above
+  `totalVotes * (choices - 1)`. A ranked ballot's packed ranking is
+  only 4 bits per rank position, so the proof's fourth public input
+  cannot carry more than the 16-choice cap — the same cap
+  `createElection` already enforces.
 - `setVerifier` to the zero address → reverts; a verifier swap is
   the only way to move from the placeholder key to a real one, and it
   is owner-only, so a compromised owner key can also swap in a

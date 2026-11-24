@@ -9,7 +9,7 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 8,205 | 8,533 | 16,371 |
+| ZkVoting | 9,591 | 9,919 | 14,985 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
 | MockVerifier | 1,253 | 1,362 | 23,323 |
@@ -27,9 +27,9 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**3,559,865 gas** in one script run. (`ZkVoting` grew by 1,359 bytes
-of runtime with approval voting; deployment is up
-~272k gas from the pre-approval 3,287,380.)
+**3,837,750 gas** in one script run. (`ZkVoting` grew by 1,386 bytes
+of runtime with ranked voting; deployment is up
+~278k gas from the pre-ranked 3,559,865.)
 
 ## Happy-path calls
 
@@ -51,6 +51,9 @@ included), so treat them as upper bounds on the call itself:
 | Create approval election | `test_createApprovalElectionPinsMode` | 541,172 |
 | Cast an approval ballot (MockVerifier) | `test_castApprovalVoteTalliesEachApprovedChoice` | 529,123 |
 | Finalize approval election (3 ballots) | `test_approvalFinalizeWinnerIsMostApprovals` | 653,264 |
+| Create ranked election | `test_createRankedElectionPinsMode` | 541,128 |
+| Cast a ranked ballot (MockVerifier) | `test_castRankedVoteScoresBordaPoints` | 531,122 |
+| Finalize ranked election (3 ballots) | `test_rankedFinalizeWinnerIsHighestBordaScore` | 659,762 |
 | Register a voter | `test_registerMarksVoterRegistered` | 85,074 |
 | Spend a nullifier | `test_spendMarksNullifierSpent` | 62,891 |
 

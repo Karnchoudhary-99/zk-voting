@@ -21,6 +21,7 @@ a counter.
 - [x] Per-election verifier pinning (each election pins its verifier at creation; pre-open swap, frozen once voting opens)
 - [x] Quorum / minimum turnout (setQuorum, finalize gate, simulate --quorum)
 - [x] Approval voting (bitmask ballots, per-election mode, fuzz + tooling)
+- [x] Ranked-choice voting (Borda count, per-election mode, fuzz + tooling)
 - [ ] Self-review checklist, then public
 
 ## Design
@@ -146,13 +147,45 @@ a bit above the choice count reverts (`InvalidApprovals`). Read an
 election's mode with `electionMode` (it is not part of
 `getElection`'s tuple — the same 10-return stack limit as the
 verifier and the quorum). The fuzz suite creates approval elections
-for half its seeds and pins the mode with
-`invariant_approvalModeMatchesGhost`. The voter tool dry-runs
+for a third of its seeds and pins the mode with
+`invariant_votingModeMatchesGhost`. The voter tool dry-runs
 approval elections too: `simulate-election --mode approval` draws
 random non-empty bitmasks, and `audit` / `audit-results --mode
 approval` recompute the tallies from the set bits. The demo
 (`script/Demo.s.sol`) runs an approval election after the
 single-choice one: Green wins with 2 approvals from 2 ballots.
+
+## Ranked voting (Borda count)
+
+A ranked election (`createRankedElection`, same arguments as
+`createElection`) lets each voter rank every choice from most to
+least preferred, and counts Borda points: the top-ranked choice
+gets `n - 1` points, the next `n - 2`, down to 0 for the last, so a
+choice nobody loves but everybody tolerates can still win — the
+winner is the highest total score (ties go to the earliest-listed
+choice). The tally for a choice is its Borda score, so the tallies
+sum to `totalVotes * n * (n - 1) / 2` while `totalVotes` still counts
+ballots and the quorum still counts ballots. The ballot is cast with
+`castRankedVote` and must rank every choice exactly once: a short
+ranking, a duplicate, or an out-of-range index reverts
+(`InvalidRanking`). The ranking packs into the proof's fourth public
+input — 4 bits per rank position, top rank in the lowest nibble, so
+up to 16 choices fit in 64 bits — which binds the ballot to the
+exact ranking; `BallotCast` carries the packed value, and the voter
+tool's `pack-ranking` command computes it (`pack-ranking --ranking
+2,0,1` prints `258`). `castVote` and `castApprovalVote` both reject
+ranked elections (`WrongVotingMode`), and `castRankedVote` rejects
+the other two modes, so a ballot can never be counted under the
+wrong rules. The fuzz suite creates ranked elections for a third of
+its seeds, shuffles the rankings, and pins the Borda arithmetic
+(tallies sum to the Borda total, no tally above
+`totalVotes * (n - 1)`) plus the mode. The voter tool dry-runs
+ranked elections too: `simulate-election --mode ranked` draws random
+full rankings, and `audit` / `audit-results --mode ranked` recompute
+the Borda tallies from the ranking lists (a receipt for a ranked
+ballot is computed from the packed ranking — `check-receipt` takes
+`--mode ranked` for that). The demo runs a ranked election after
+the approval one: Blue wins with 4 Borda points from 3 ballots.
 
 ## Off-chain voter tooling (done)
 
@@ -243,8 +276,8 @@ commitment voted.
   totalVotes * choices with no tally above totalVotes, and the
   on-chain mode always matches the ghost mode.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 8,205 bytes runtime), full-system
-  deployment at 3,559,865 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 9,591 bytes runtime), full-system
+  deployment at 3,837,750 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
@@ -287,14 +320,23 @@ forge script script/Demo.s.sol
 # approval total votes:   2
 # approval winner:        2
 # approval finalized:     true
+# ranked election:        3
+# ranked ballots:         3
+# ranked tally Red:       2
+# ranked tally Blue:      4
+# ranked tally Green:     3
+# ranked total votes:     3
+# ranked winner:          1
+# ranked finalized:       true
 ```
 
 ## Tests
 
-125 Foundry tests green: identity scheme (8), voter registry (13),
+141 Foundry tests green: identity scheme (8), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (48),
-approval voting (15), off-chain tooling cross-check (3), system invariants (13, stateful fuzz:
-256 runs x depth 100); plus 34 pytest tests for the Python tooling.
+approval voting (15), ranked voting (16), off-chain tooling cross-check (3),
+system invariants (13, stateful fuzz:
+256 runs x depth 100); plus 42 pytest tests for the Python tooling.
 
 ## License
 
