@@ -4,6 +4,7 @@ pragma solidity 0.8.24;
 import {Test} from "forge-std/Test.sol";
 import {Identity} from "../src/Identity.sol";
 import {Merkle} from "../src/Merkle.sol";
+import {IVerifier} from "../src/IVerifier.sol";
 import {MockVerifier} from "../src/MockVerifier.sol";
 import {NullifierRegistry} from "../src/NullifierRegistry.sol";
 import {Ownable} from "../src/Ownable.sol";
@@ -55,19 +56,35 @@ contract ZkVotingTest is Test {
     }
 
     function _createElection() internal returns (uint256) {
-        return voting.createElection("Best Mars Rover", _choices(), voterRoot, block.timestamp, block.timestamp, block.timestamp + 1 days);
+        return voting.createElection(
+            "Best Mars Rover",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
+        );
     }
 
     function test_createElectionStoresFields() public {
         uint256 id = _createElection();
         assertEq(id, 1);
         assertEq(voting.electionCount(), 1);
-        (string memory title, string[] memory choices, bytes32 root,,,, bool finalized, bool cancelled, uint256[] memory tallies, uint256 total) =
-            voting.getElection(id);
+        (
+            string memory title,
+            string[] memory choices,
+            bytes32 root,,,,
+            bool finalized,
+            bool cancelled,
+            uint256[] memory tallies,
+            uint256 total
+        ) = voting.getElection(id);
         assertEq(title, "Best Mars Rover");
         assertEq(choices.length, 2);
         assertEq(choices[0], "Red Rover");
         assertEq(root, voterRoot);
+        assertEq(address(voting.electionVerifier(id)), address(verifier));
         assertFalse(finalized);
         assertFalse(cancelled);
         assertEq(tallies.length, 2);
@@ -78,36 +95,72 @@ contract ZkVotingTest is Test {
         string[] memory one = new string[](1);
         one[0] = "Only";
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidChoiceCount.selector, 1));
-        voting.createElection("Bad", one, voterRoot, block.timestamp, block.timestamp, block.timestamp + 1 days);
+        voting.createElection(
+            "Bad", one, voterRoot, IVerifier(address(0)), block.timestamp, block.timestamp, block.timestamp + 1 days
+        );
     }
 
     function test_createElectionRejectsTooManyChoices() public {
         string[] memory many = new string[](17);
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidChoiceCount.selector, 17));
-        voting.createElection("Bad", many, voterRoot, block.timestamp, block.timestamp, block.timestamp + 1 days);
+        voting.createElection(
+            "Bad", many, voterRoot, IVerifier(address(0)), block.timestamp, block.timestamp, block.timestamp + 1 days
+        );
     }
 
     function test_createElectionRejectsZeroRoot() public {
         vm.expectRevert(ZkVoting.ZeroVoterRoot.selector);
-        voting.createElection("Bad", _choices(), bytes32(0), block.timestamp, block.timestamp, block.timestamp + 1 days);
+        voting.createElection(
+            "Bad",
+            _choices(),
+            bytes32(0),
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
+        );
     }
 
     function test_createElectionRejectsBadWindow() public {
         vm.expectRevert(ZkVoting.InvalidWindow.selector);
         voting.createElection(
-            "Bad", _choices(), voterRoot, block.timestamp + 1 hours, block.timestamp, block.timestamp + 1 days
+            "Bad",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp + 1 hours,
+            block.timestamp,
+            block.timestamp + 1 days
         );
         vm.expectRevert(ZkVoting.InvalidWindow.selector);
-        voting.createElection("Bad", _choices(), voterRoot, block.timestamp, block.timestamp + 1 days, block.timestamp + 1 days);
+        voting.createElection(
+            "Bad",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 days,
+            block.timestamp + 1 days
+        );
         vm.expectRevert(ZkVoting.InvalidWindow.selector);
-        voting.createElection("Bad", _choices(), voterRoot, block.timestamp, block.timestamp, block.timestamp);
+        voting.createElection(
+            "Bad", _choices(), voterRoot, IVerifier(address(0)), block.timestamp, block.timestamp, block.timestamp
+        );
     }
 
     function test_createElectionRejectsNonOwner() public {
         address stranger = makeAddr("stranger");
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(Ownable.NotOwner.selector, stranger));
-        voting.createElection("Bad", _choices(), voterRoot, block.timestamp, block.timestamp, block.timestamp + 1 days);
+        voting.createElection(
+            "Bad",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
+        );
     }
 
     function test_castVoteTalliesAndSpendsNullifier() public {
@@ -142,7 +195,13 @@ contract ZkVotingTest is Test {
 
     function test_castVoteRejectsBeforeWindow() public {
         uint256 id = voting.createElection(
-            "Future", _choices(), voterRoot, block.timestamp, block.timestamp + 1 hours, block.timestamp + 2 hours
+            "Future",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
         );
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.VotingNotOpen.selector, id));
         voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
@@ -324,9 +383,7 @@ contract ZkVotingTest is Test {
         assertEq(total2, 1);
         assertEq(tallies2[1], 1);
         // But a second ballot with it in the SAME election still reverts.
-        vm.expectRevert(
-            abi.encodeWithSelector(NullifierRegistry.NullifierAlreadySpent.selector, first, nullifier1)
-        );
+        vm.expectRevert(abi.encodeWithSelector(NullifierRegistry.NullifierAlreadySpent.selector, first, nullifier1));
         voting.castVote(first, nullifier1, 1, proofA, proofB, proofC);
     }
 
@@ -343,7 +400,13 @@ contract ZkVotingTest is Test {
 
     function test_createElectionAllowsDeadlineEqualToStart() public {
         uint256 id = voting.createElection(
-            "Boundary", _choices(), voterRoot, block.timestamp, block.timestamp, block.timestamp + 1 days
+            "Boundary",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
         );
         assertEq(id, 1);
     }
@@ -353,5 +416,118 @@ contract ZkVotingTest is Test {
         voting.getElection(99);
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
         voting.results(99);
+    }
+
+    function test_createElectionPinsExplicitVerifier() public {
+        MockVerifier pinned = new MockVerifier();
+        uint256 id = voting.createElection(
+            "Pinned", _choices(), voterRoot, pinned, block.timestamp, block.timestamp, block.timestamp + 1 days
+        );
+        assertEq(address(voting.electionVerifier(id)), address(pinned));
+        // The pinned verifier — not the default — decides the ballot.
+        pinned.setAccept(false);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidProof.selector, id));
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+        pinned.setAccept(true);
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+        (uint256[] memory tallies, uint256 total,,) = voting.results(id);
+        assertEq(tallies[0], 1);
+        assertEq(total, 1);
+    }
+
+    function test_perElectionVerifierIsUsedForProofs() public {
+        MockVerifier rejecting = new MockVerifier();
+        rejecting.setAccept(false);
+        uint256 strictId = voting.createElection(
+            "Strict", _choices(), voterRoot, rejecting, block.timestamp, block.timestamp, block.timestamp + 1 days
+        );
+        uint256 openId = _createElection();
+        // Same nullifier, two elections: the strict one rejects, the
+        // default one accepts — each election consults its own pin.
+        // (The revert rolls back the rejecting verifier's `calls`
+        // counter, so the revert itself is the proof it was consulted:
+        // the default verifier accepts, and only the pinned rejecting
+        // one can produce InvalidProof here.)
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidProof.selector, strictId));
+        voting.castVote(strictId, nullifier1, 0, proofA, proofB, proofC);
+        assertEq(address(voting.electionVerifier(strictId)), address(rejecting));
+        voting.castVote(openId, nullifier1, 0, proofA, proofB, proofC);
+        assertEq(verifier.calls(), 1);
+    }
+
+    function test_defaultVerifierSwapDoesNotAffectExistingElections() public {
+        uint256 existing = _createElection();
+        MockVerifier replacement = new MockVerifier();
+        replacement.setAccept(false);
+        voting.setVerifier(replacement);
+        // The existing election keeps its pinned verifier: ballots
+        // built against the old circuit still verify.
+        voting.castVote(existing, nullifier1, 0, proofA, proofB, proofC);
+        // A new election pins the new default instead.
+        uint256 fresh = _createElection();
+        assertEq(address(voting.electionVerifier(fresh)), address(replacement));
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidProof.selector, fresh));
+        voting.castVote(fresh, nullifier2, 0, proofA, proofB, proofC);
+    }
+
+    function test_setElectionVerifierBeforeOpen() public {
+        uint256 id = voting.createElection(
+            "Future",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        MockVerifier replacement = new MockVerifier();
+        vm.expectEmit(true, true, false, true);
+        emit ZkVoting.ElectionVerifierUpdated(id, address(replacement));
+        voting.setElectionVerifier(id, replacement);
+        assertEq(address(voting.electionVerifier(id)), address(replacement));
+        // The swap takes effect once voting opens.
+        replacement.setAccept(false);
+        vm.warp(block.timestamp + 1 hours + 1);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidProof.selector, id));
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+    }
+
+    function test_setElectionVerifierRejectsAfterOpen() public {
+        uint256 id = _createElection();
+        MockVerifier replacement = new MockVerifier();
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.VotingAlreadyOpen.selector, id));
+        voting.setElectionVerifier(id, replacement);
+        // The pin is unchanged: ballots still verify against the default.
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+    }
+
+    function test_setElectionVerifierRejectsBadCalls() public {
+        MockVerifier replacement = new MockVerifier();
+        uint256 id = voting.createElection(
+            "Future",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        vm.expectRevert(Ownable.ZeroAddress.selector);
+        voting.setElectionVerifier(id, MockVerifier(address(0)));
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.setElectionVerifier(99, replacement);
+        address stranger = makeAddr("stranger");
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.NotOwner.selector, stranger));
+        voting.setElectionVerifier(id, replacement);
+        // Cancelled elections cannot be re-pointed either.
+        voting.cancelElection(id);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionIsCancelled.selector, id));
+        voting.setElectionVerifier(id, replacement);
+    }
+
+    function test_electionVerifierGetterRejectsUnknown() public {
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.electionVerifier(99);
     }
 }
