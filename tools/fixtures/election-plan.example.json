@@ -1,0 +1,15 @@
+{
+    "choices": [
+        "Red Rover",
+        "Blue Rover",
+        "Green Rover"
+    ],
+    "command": "python3 tools/voter_tool.py plan-election --voters tools/fixtures/voter-set.json --title \"Best Mars Rover\" --choices \"Red Rover,Blue Rover,Green Rover\" --start +1h --end +25h",
+    "end": "+25h",
+    "mode": "single",
+    "note": "Example election plan (single mode, seed-42 fixture voter set). The voter_root is what plan-election prints for this voter set; the window is relative (+1h/+25h) and resolves at plan time, so this file never goes stale. Run the command to reproduce the full plan (with absolute timestamps and the forge_command), then run the forge_command it prints to create the election.",
+    "start": "+1h",
+    "title": "Best Mars Rover",
+    "voter_root": "0xb475aee5e49a5c022b66b25eb3928df14f71fbe5f3db23fe6d835f7dfcc0816c",
+    "voters": 5
+}
