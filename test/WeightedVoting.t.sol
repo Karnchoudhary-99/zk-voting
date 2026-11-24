@@ -279,4 +279,54 @@ contract WeightedVotingTest is Test {
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionIsCancelled.selector, id));
         voting.castWeightedVote(id, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
     }
+
+    /// @notice Order of the alt_bn128 scalar field (mirrors
+    ///   `ZkVoting`'s internal constant): the bound (choice, weight)
+    ///   input is a keccak hash reduced modulo this value.
+    uint256 internal constant SCALAR_FIELD =
+        21888242871839275222246405745257275088548364400416034343698204186575808495617;
+
+    /// @notice The bound fourth public input for a (choice, weight) pair.
+    function _boundInput(uint256 choice, uint256 weight) internal pure returns (uint256) {
+        return uint256(keccak256(abi.encode(choice, weight))) % SCALAR_FIELD;
+    }
+
+    function test_verifierReceivesBoundChoiceWeight() public {
+        uint256 id = _createWeightedElection();
+        voting.castWeightedVote(id, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
+        // The verifier saw the bound (choice, weight) pair as its
+        // fourth public input — not the bare choice, not the weight.
+        assertEq(verifier.lastChoice(), _boundInput(0, WEIGHT_1));
+        assertEq(verifier.lastNullifier(), nullifier1);
+        assertEq(verifier.lastElectionId(), id);
+        // And the bound value is always a valid field element, which
+        // the real Groth16 verifier requires of every public input.
+        assertLt(verifier.lastChoice(), SCALAR_FIELD);
+    }
+
+    function test_sameChoiceDifferentWeightBindsDifferentInput() public {
+        uint256 id = _createWeightedElection();
+        voting.castWeightedVote(id, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
+        uint256 boundWeight3 = verifier.lastChoice();
+        uint256 id2 = _createWeightedElection();
+        voting.castWeightedVote(id2, _nullifier(0xB002, id2), 0, WEIGHT_2, proofA, proofB, proofC);
+        // Same choice, different weight: the proof input differs, so a
+        // proof made for weight 3 can never be replayed at weight 2.
+        assertTrue(verifier.lastChoice() != boundWeight3);
+        assertEq(verifier.lastChoice(), _boundInput(0, WEIGHT_2));
+    }
+
+    function test_rejectingVerifierRevertsInvalidProof() public {
+        uint256 id = _createWeightedElection();
+        verifier.setAccept(false);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidProof.selector, id));
+        voting.castWeightedVote(id, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
+        // The rejected ballot spent nothing: the voter can retry once
+        // the verifier accepts again.
+        assertFalse(nullifiers.isSpent(id, nullifier1));
+        verifier.setAccept(true);
+        voting.castWeightedVote(id, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
+        (uint256[] memory tallies,,,) = voting.results(id);
+        assertEq(tallies[0], WEIGHT_1);
+    }
 }
