@@ -10,6 +10,22 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
       - run: forge build
       - run: forge test
+      # Dry-run election creation from environment variables (the
+      # operator flow: plan-election prints the same env values).
+      # Simulation only — no broadcast, nothing leaves the runner.
+      # The window is computed from the runner's clock so the step
+      # never goes stale; the root is the 3-commitment fixture root.
+      - run: |
+          START=$(($(date +%s) + 3600))
+          END=$(($(date +%s) + 90000))
+          TITLE="Best Mars Rover" CHOICES="Red Rover,Blue Rover" \
+            VOTER_ROOT=0x94d55511e2cd01446dc134fc93c756e30ad45ca03e67b29b32fbcc9b5f5ae229 \
+            MODE=single VOTING_START=$START VOTING_END=$END \
+            forge script script/CreateElection.s.sol
+          TITLE="Best Mars Rover" CHOICES="Red Rover,Blue Rover,Green Rover" \
+            VOTER_ROOT=0x94d55511e2cd01446dc134fc93c756e30ad45ca03e67b29b32fbcc9b5f5ae229 \
+            MODE=weighted VOTING_START=$START VOTING_END=$END \
+            forge script script/CreateElection.s.sol
       # ExportResultsTest writes exports/election-1-*.json from a real
       # on-chain election; audit them with the same command an auditor
       # runs, so export/audit drift goes red here.
