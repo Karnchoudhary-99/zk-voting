@@ -9,7 +9,7 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 6,260 | 6,588 | 18,316 |
+| ZkVoting | 6,846 | 7,174 | 17,730 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
 | MockVerifier | 1,253 | 1,362 | 23,323 |
@@ -27,9 +27,9 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**3,169,863 gas** in one script run. (`ZkVoting` grew by 630 bytes
-of runtime with per-election verifier pinning; deployment is up
-~126k gas from the pre-pinning 3,043,535.)
+**3,287,380 gas** in one script run. (`ZkVoting` grew by 586 bytes
+of runtime with the quorum requirement; deployment is up
+~118k gas from the pre-quorum 3,169,863.)
 
 ## Happy-path calls
 
@@ -38,20 +38,22 @@ included), so treat them as upper bounds on the call itself:
 
 | Flow | Snapshot test | Gas (test total) |
 | --- | --- | --- |
-| Create election | `test_createElectionStoresFields` | 274,268 |
-| Cast a ballot (MockVerifier) | `test_castVoteTalliesAndSpendsNullifier` | 462,353 |
-| Finalize (3 ballots, winner picked) | `test_finalizePicksWinner` | 579,205 |
-| Double-vote rejection | `test_castVoteRejectsDoubleVote` | 483,786 |
-| Cancel an election (1 ballot, then blocked vote + finalize) | `test_cancelElectionBlocksVotesAndFinalize` | 498,661 |
-| Extend the voting window | `test_extendVotingWindowMovesEndLater` | 470,883 |
-| Swap an election's verifier before it opens | `test_setElectionVerifierBeforeOpen` | 666,571 |
-| Pin an explicit verifier + ballot | `test_createElectionPinsExplicitVerifier` | 840,569 |
+| Create election | `test_createElectionStoresFields` | 274,423 |
+| Cast a ballot (MockVerifier) | `test_castVoteTalliesAndSpendsNullifier` | 462,398 |
+| Finalize (3 ballots, winner picked) | `test_finalizePicksWinner` | 581,509 |
+| Double-vote rejection | `test_castVoteRejectsDoubleVote` | 483,720 |
+| Cancel an election (1 ballot, then blocked vote + finalize) | `test_cancelElectionBlocksVotesAndFinalize` | 498,705 |
+| Extend the voting window | `test_extendVotingWindowMovesEndLater` | 470,838 |
+| Swap an election's verifier before it opens | `test_setElectionVerifierBeforeOpen` | 666,660 |
+| Pin an explicit verifier + ballot | `test_createElectionPinsExplicitVerifier` | 840,613 |
+| Set a quorum before the window opens | `test_setQuorumStoresAndEmits` | 272,570 |
+| Finalize below quorum (reverts, 1 of 2 ballots) | `test_finalizeRejectsBelowQuorum` | 483,268 |
 | Register a voter | `test_registerMarksVoterRegistered` | 85,074 |
 | Spend a nullifier | `test_spendMarksNullifierSpent` | 62,891 |
 
 ## Invariant fuzz cost
 
-`ZkVotingInvariantsTest`: 10 invariants, 256 runs x depth 100
+`ZkVotingInvariantsTest`: 12 invariants, 256 runs x depth 100
 (25,600 handler calls per invariant, 0 reverts). Full suite runs in
 ~80s locally; the invariant suite dominates that time, as expected
 for stateful fuzzing.

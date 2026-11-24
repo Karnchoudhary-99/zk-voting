@@ -50,6 +50,15 @@ votingEnd`, end in the future). The voter set is snapshotted at this
 point: registrations after creation do not change the election's
 root. Note the returned election id.
 
+If the election needs a minimum turnout, set it now with
+`setQuorum(electionId, quorum)` — owner-only, only before the
+voting window opens, `0` means no requirement. A quorum that is
+already impossible (higher than the registered voter count) can
+never be met: dry-run the turnout first with
+`python3 tools/voter_tool.py simulate-election --voters <n>
+--choices <c> --turnout <expected> --quorum <q> ...`, which exits
+non-zero when the simulated turnout falls short.
+
 ## 4. Voting opens
 
 Voters cast ballots with `castVote(electionId, nullifier, choice,
@@ -64,6 +73,8 @@ and reverts.
 
 - **Low turnout:** `extendVotingWindow(electionId, newEnd)` moves the
   end later (owner-only, forward-only, only while voting is open).
+  This is also the recovery when `finalize` will fail on quorum:
+  extend, collect more ballots, then finalize.
 - **Something is wrong** (wrong root, wrong choices, wrong window):
   `cancelElection(electionId)` stops the election. It is one-way —
   no further ballots, no finalize. Announce the cancellation and
@@ -76,7 +87,10 @@ and reverts.
 
 After `votingEnd`, call `finalize(electionId)`, then read
 `results(electionId)` (tallies, total, winner, finalized flag). Ties
-go to the earliest-listed choice. Publish the tally alongside the
+go to the earliest-listed choice. If the election has a quorum and
+turnout fell short, `finalize` reverts with `QuorumNotMet` — check
+`quorumMet(electionId)` first; extend the window for more ballots
+(step 5) or cancel the election if the bar cannot be met. Publish the tally alongside the
 `BallotCast` events so anyone can audit it:
 
 ```sh
@@ -91,8 +105,9 @@ python3 tools/voter_tool.py audit-results \
 
 The audit recomputes the tally from the ballots and checks it against
 the exported on-chain result, the voter root against the voter set,
-and every ballot's nullifier against a registered voter (8 checks,
-exit non-zero on any failure). A failed audit does not say which side
+and every ballot's nullifier against a registered voter (9 checks,
+exit non-zero on any failure — the 9th is the quorum check: the
+recomputed total must meet the quorum the export carries). A failed audit does not say which side
 is wrong — the export, the ballot list, or the voter set — only that
 they disagree: stop, find the mismatch, and do not publish until it
 passes. The quick tally-only check (`audit --ballots ballots.json
@@ -105,5 +120,6 @@ passes. The quick tally-only check (`audit --ballots ballots.json
 | Wrong root / choices / window, voting not started | `cancelElection`, create a new election (new id). |
 | Wrong root discovered mid-vote | `cancelElection` — ballots already cast stay in the tally for the record, but the election has no winner. |
 | Turnout too low | `extendVotingWindow` to a later end. |
+| Turnout below quorum at finalize | `finalize` reverts (`QuorumNotMet`): `extendVotingWindow` to collect more ballots, then finalize; or `cancelElection` if the bar cannot be met. |
 | Owner key lost | No recovery: no new elections, no finalize, no cancel. Keep the owner key in a multisig (see `docs/threat-model.md`). |
 | Verifier key compromised | `setVerifier` to a verifier built from a fresh trusted setup. |
