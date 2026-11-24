@@ -73,6 +73,8 @@ contract ZkVotingHandler is Test {
     mapping(uint256 => bool) public ghostUsesVerifierB;
     /// @notice electionId => true when the election is approval mode.
     mapping(uint256 => bool) public ghostIsApproval;
+    /// @notice electionId => true when the election is ranked mode.
+    mapping(uint256 => bool) public ghostIsRanked;
     /// @notice electionId => minimum-turnout quorum (ghost copy, 0 = none).
     mapping(uint256 => uint256) public ghostQuorum;
 
@@ -192,19 +194,26 @@ contract ZkVotingHandler is Test {
         // default (address(0) at creation).
         bool useB = seed % 2 == 0;
         IVerifier pinned = useB ? IVerifier(address(verifierB)) : IVerifier(address(0));
-        // Half the elections are approval elections, so the fuzz
-        // exercises both voting modes and their different tally
-        // arithmetic (approval tallies can sum to more than the
-        // ballot count).
-        bool approval = seed % 4 < 2;
+        // The elections split evenly across the three voting modes, so
+        // the fuzz exercises single, approval and ranked tally
+        // arithmetic (approval tallies can sum to more than the ballot
+        // count; ranked tallies are Borda scores that sum to
+        // totalVotes * n * (n - 1) / 2).
+        uint256 modeSeed = seed % 3;
+        bool approval = modeSeed == 1;
+        bool ranked = modeSeed == 2;
         uint256 electionId;
-        if (approval) {
+        if (ranked) {
+            electionId =
+                voting.createRankedElection("Fuzz Election", choices, root, pinned, start, start, end);
+        } else if (approval) {
             electionId =
                 voting.createApprovalElection("Fuzz Election", choices, root, pinned, start, start, end);
         } else {
             electionId = voting.createElection("Fuzz Election", choices, root, pinned, start, start, end);
         }
         ghostIsApproval[electionId] = approval;
+        ghostIsRanked[electionId] = ranked;
         for (uint256 i = 0; i < registeredList.length; ++i) {
             electionVoters[electionId].push(registeredList[i]);
         }
@@ -225,15 +234,15 @@ contract ZkVotingHandler is Test {
     /// @dev No-op unless the election exists, is open, is not finalized,
     ///   the identity was in the election's voter snapshot, the
     ///   nullifier is unspent there, and the verifier is accepting.
-    ///   Single-choice elections only — approval elections take
-    ///   `castApprovalVote` instead, so a ballot can never be counted
-    ///   under the wrong rules.
+    ///   Single-choice elections only — approval and ranked elections
+    ///   take `castApprovalVote` / `castRankedVote` instead, so a ballot
+    ///   can never be counted under the wrong rules.
     function castVote(uint256 electionSeed, uint256 identitySeed, uint256 choiceSeed) public {
         if (electionsCreated == 0) return;
         uint256 electionId = 1 + (electionSeed % electionsCreated);
         if (ghostFinalized[electionId]) return;
         if (ghostCancelled[electionId]) return;
-        if (ghostIsApproval[electionId]) return;
+        if (ghostIsApproval[electionId] || ghostIsRanked[electionId]) return;
         if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
             return;
         }
@@ -289,6 +298,53 @@ contract ZkVotingHandler is Test {
             if ((approvals >> c) & 1 == 1) {
                 ghostTallies[electionId][c] += 1;
             }
+        }
+        ghostTotalVotes[electionId] += 1;
+        ghostSpent[electionId][nullifier] = true;
+        ghostSpentCount[electionId] += 1;
+        electionSpentList[electionId].push(nullifier);
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Cast a ranked ballot for a pooled identity in an election.
+    /// @dev Same guards as `castVote`, plus the election must be a
+    ///   ranked election. The ranking is a deterministic shuffle of
+    ///   the choices, seeded by the fuzz input (Fisher-Yates over a
+    ///   keccak chain), so the fuzz exercises every ranking shape.
+    ///   Each rank position adds its Borda points to the ghost tally
+    ///   of that choice; the ballot still counts once toward the total.
+    function castRankedVote(uint256 electionSeed, uint256 identitySeed, uint256 rankingSeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (electionSeed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (!ghostIsRanked[electionId]) return;
+        if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
+            return;
+        }
+        bool accepting = ghostUsesVerifierB[electionId] ? verifierB.accept() : verifier.accept();
+        if (!accepting) return;
+        uint256 choiceCount = ghostChoiceCount[electionId];
+        uint256 i = identitySeed % IDENTITY_COUNT;
+        bytes32 commitment = identityCommitment(i);
+        if (!_inSnapshot(electionId, commitment)) return;
+        bytes32 nullifier = identityNullifier(i, electionId);
+        if (ghostSpent[electionId][nullifier]) return;
+        uint256[] memory ranking = new uint256[](choiceCount);
+        for (uint256 c = 0; c < choiceCount; ++c) {
+            ranking[c] = c;
+        }
+        uint256 s = rankingSeed;
+        for (uint256 c = 0; c < choiceCount; ++c) {
+            s = uint256(keccak256(abi.encode(s, c)));
+            uint256 j = c + (s % (choiceCount - c));
+            (ranking[c], ranking[j]) = (ranking[j], ranking[c]);
+        }
+        voting.castRankedVote(electionId, nullifier, ranking, proofA, proofB, proofC);
+        for (uint256 c = 0; c < choiceCount; ++c) {
+            ghostTallies[electionId][ranking[c]] += choiceCount - 1 - c;
         }
         ghostTotalVotes[electionId] += 1;
         ghostSpent[electionId][nullifier] = true;
