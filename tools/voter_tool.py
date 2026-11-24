@@ -186,9 +186,19 @@ def compute_receipt(nullifier: bytes, choice: int, election_id: int) -> bytes:
     return keccak256(_u256(int.from_bytes(nullifier, "big")) + _u256(choice) + _u256(election_id))
 
 
-def receipt_for_ballot(ballot: dict, election_id: int) -> bytes:
-    """Receipt of one ballot dict (``{"nullifier": "0x...", "choice": int}``)."""
-    return compute_receipt(bytes.fromhex(ballot["nullifier"][2:]), ballot["choice"], election_id)
+def receipt_for_ballot(ballot: dict, election_id: int, mode: str = "single") -> bytes:
+    """Receipt of one ballot dict (``{"nullifier": "0x...", "choice": int}``).
+
+    In ranked mode the ballot's ``choice`` is the ranking list, and the
+    receipt is computed from its packed form — the value
+    ``BallotCast`` carries — so pass ``mode="ranked"`` for those.
+    """
+    choice = ballot["choice"]
+    if mode == "ranked":
+        choice = pack_ranking(choice)
+    if not isinstance(choice, int) or isinstance(choice, bool):
+        raise ValueError("ballot choice must be an integer (ranked ballots need --mode ranked)")
+    return compute_receipt(bytes.fromhex(ballot["nullifier"][2:]), choice, election_id)
 
 
 # ---------------------------------------------------------------------------
@@ -330,6 +340,29 @@ def load_voter_set(path: str) -> list[dict]:
 # Offline tally audit
 # ---------------------------------------------------------------------------
 
+def pack_ranking(ranking: list[int]) -> int:
+    """Pack a ranking into one uint256, mirroring ``ZkVoting._packRanking``.
+
+    ``ranking`` lists every choice exactly once, most preferred first.
+    Each choice occupies 4 bits, the top rank in the lowest nibble,
+    so at most 16 choices fit — the same cap as ``ZkVoting``. The
+    packed value is the proof's fourth public input and the value
+    ``BallotCast`` carries for a ranked ballot, so a receipt for a
+    ranked ballot is computed from the packed ranking, not the list.
+    """
+    choice_count = len(ranking)
+    if not 2 <= choice_count <= 16:
+        raise ValueError("a ranking needs 2-16 choices, got %d" % choice_count)
+    if any(not isinstance(c, int) or isinstance(c, bool) for c in ranking):
+        raise ValueError("ranking entries must be integers, got %r" % (ranking,))
+    if sorted(ranking) != list(range(choice_count)):
+        raise ValueError("ranking must be a permutation of 0..%d, got %r" % (choice_count - 1, ranking))
+    packed = 0
+    for position, choice in enumerate(ranking):
+        packed |= choice << (4 * position)
+    return packed
+
+
 def audit_ballots(ballots: list[dict], choice_count: int, mode: str = "single") -> dict:
     """Recompute an election tally from a ballot list, off-chain.
 
@@ -340,22 +373,29 @@ def audit_ballots(ballots: list[dict], choice_count: int, mode: str = "single") 
     happen on-chain: a nullifier appearing twice, and a choice outside
     the election's range. ``valid`` is False when either is found.
 
-    ``mode`` is ``"single"`` (default) or ``"approval"``. In approval
-    mode each ballot's ``choice`` is a bitmask (bit ``i`` set approves
-    choice ``i``): a ballot is invalid when the mask is empty or sets
-    a bit above the choice count, and a valid ballot adds one approval
-    to every set bit. ``total_votes`` always counts valid ballots —
-    in single mode that is also the sum of the tallies, in approval
-    mode the tallies can sum to more than ``total_votes``.
+    ``mode`` is ``"single"`` (default), ``"approval"`` or ``"ranked"``.
+    In approval mode each ballot's ``choice`` is a bitmask (bit ``i``
+    set approves choice ``i``): a ballot is invalid when the mask is
+    empty or sets a bit above the choice count, and a valid ballot adds
+    one approval to every set bit. In ranked mode each ballot's
+    ``choice`` is the ranking list (a permutation of the choices, most
+    preferred first): a ballot is invalid when the ranking is short,
+    repeats a choice, or names an out-of-range choice, and a valid
+    ballot adds Borda points — ``choice_count - 1`` for the top rank,
+    down to 0 for the last. ``total_votes`` always counts valid
+    ballots — in single mode that is also the sum of the tallies, in
+    approval mode the tallies can sum to more than ``total_votes``,
+    and in ranked mode they sum to
+    ``total_votes * choice_count * (choice_count - 1) / 2``.
     """
     if choice_count < 1:
         raise ValueError("choice_count must be at least 1")
-    if mode not in ("single", "approval"):
-        raise ValueError("mode must be 'single' or 'approval', got %r" % (mode,))
+    if mode not in ("single", "approval", "ranked"):
+        raise ValueError("mode must be 'single', 'approval' or 'ranked', got %r" % (mode,))
     tallies = [0] * choice_count
     seen: set[str] = set()
     duplicates: list[str] = []
-    invalid_choices: list[int] = []
+    invalid_choices: list = []
     valid_ballots = 0
     for ballot in ballots:
         nullifier = ballot["nullifier"]
@@ -372,7 +412,20 @@ def audit_ballots(ballots: list[dict], choice_count: int, mode: str = "single") 
                     tallies[c] += 1
             valid_ballots += 1
             continue
-        if not 0 <= choice < choice_count:
+        if mode == "ranked":
+            if (
+                not isinstance(choice, list)
+                or len(choice) != choice_count
+                or any(not isinstance(c, int) or isinstance(c, bool) for c in choice)
+                or sorted(choice) != list(range(choice_count))
+            ):
+                invalid_choices.append(choice)
+                continue
+            for position, c in enumerate(choice):
+                tallies[c] += choice_count - 1 - position
+            valid_ballots += 1
+            continue
+        if not isinstance(choice, int) or isinstance(choice, bool) or not 0 <= choice < choice_count:
             invalid_choices.append(choice)
             continue
         tallies[choice] += 1
@@ -412,11 +465,13 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
       there were none, so exports written before quorums existed
       still pass.
 
-    ``mode`` is ``"single"`` (default) or ``"approval"`` and must match
-    the election's voting mode: in approval mode each ballot's
-    ``choice`` is the bitmask ``ZkVoting.castApprovalVote`` stores in
-    its ``BallotCast`` event, and the tallies recompute from the set
-    bits (see ``audit_ballots``).
+    ``mode`` is ``"single"`` (default), ``"approval"`` or ``"ranked"``
+    and must match the election's voting mode: in approval mode each
+    ballot's ``choice`` is the bitmask ``ZkVoting.castApprovalVote``
+    stores in its ``BallotCast`` event, and the tallies recompute
+    from the set bits (see ``audit_ballots``); in ranked mode each
+    ballot's ``choice`` is the ranking list, and the tallies recompute
+    as Borda scores from the rank positions.
 
     ``valid`` is True only when every check passes. A failed audit does
     not say which side is wrong — the export, the ballot list, or the
@@ -479,10 +534,14 @@ def simulate_election(
     verdict on the simulated result (8 checks, plus a quorum check
     when ``quorum`` is set).
 
-    ``mode`` is ``"single"`` (default) or ``"approval"``: in approval
-    mode each ballot approves a random non-empty subset of the choices,
-    carried as a bitmask in the ballot's ``choice`` field — the same
-    shape ``ZkVoting.castApprovalVote`` emits in ``BallotCast``.
+    ``mode`` is ``"single"`` (default), ``"approval"`` or ``"ranked"``:
+    in approval mode each ballot approves a random non-empty subset of
+    the choices, carried as a bitmask in the ballot's ``choice`` field
+    — the same shape ``ZkVoting.castApprovalVote`` emits in
+    ``BallotCast``. In ranked mode each ballot ranks every choice in a
+    random order, carried as a ranking list in the ballot's ``choice``
+    field; the receipt is computed from the packed ranking, the same
+    value ``ZkVoting.castRankedVote`` emits in ``BallotCast``.
 
     The point is a dry run before a real election: the authority can
     generate a voter set, hand the root to ``ZkVoting.createElection``,
@@ -517,11 +576,15 @@ def simulate_election(
         voter = voters[index]
         if mode == "approval":
             choice = rng.randrange(1, 1 << choice_count)
+        elif mode == "ranked":
+            choice = list(range(choice_count))
+            rng.shuffle(choice)
         else:
             choice = rng.randrange(choice_count)
         nullifier = compute_nullifier(int(voter["nullifier_secret"], 16), election_id)
         ballots.append({"nullifier": "0x" + nullifier.hex(), "choice": choice})
-        receipts[index] = "0x" + compute_receipt(nullifier, choice, election_id).hex()
+        receipt_choice = pack_ranking(choice) if mode == "ranked" else choice
+        receipts[index] = "0x" + compute_receipt(nullifier, receipt_choice, election_id).hex()
 
     recomputed = audit_ballots(ballots, choice_count, mode=mode)
     results = {
@@ -604,8 +667,8 @@ def main(argv: list[str] | None = None) -> int:
     audit = sub.add_parser("audit", help="recompute a tally from a ballot list and check it")
     audit.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     audit.add_argument("--choices", type=int, required=True)
-    audit.add_argument("--mode", choices=["single", "approval"], default="single",
-                       help="voting mode: single (default) or approval (choice is a bitmask)")
+    audit.add_argument("--mode", choices=["single", "approval", "ranked"], default="single",
+                       help="voting mode: single (default), approval (choice is a bitmask), or ranked (choice is a ranking list)")
 
     audit_results_p = sub.add_parser(
         "audit-results",
@@ -615,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
     audit_results_p.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     audit_results_p.add_argument("--voters", required=True, help="voter-set JSON file")
     audit_results_p.add_argument("--election-id", type=int, required=True)
-    audit_results_p.add_argument("--mode", choices=["single", "approval"], default="single",
+    audit_results_p.add_argument("--mode", choices=["single", "approval", "ranked"], default="single",
                                  help="voting mode of the exported election (default single)")
 
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
@@ -634,6 +697,12 @@ def main(argv: list[str] | None = None) -> int:
     check_receipt.add_argument("--receipt", required=True, help="0x hex receipt from the receipt command")
     check_receipt.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     check_receipt.add_argument("--election-id", type=int, required=True)
+    check_receipt.add_argument("--mode", choices=["single", "approval", "ranked"], default="single",
+                               help="voting mode of the ballot list (default single; ranked packs the ranking first)")
+
+    pack_ranking_p = sub.add_parser("pack-ranking", help="pack a ranking into the uint256 a ranked ballot carries")
+    pack_ranking_p.add_argument("--ranking", required=True,
+                               help="comma-separated ranking, most preferred first, e.g. 2,0,1")
 
     simulate = sub.add_parser(
         "simulate-election",
@@ -645,8 +714,8 @@ def main(argv: list[str] | None = None) -> int:
     simulate.add_argument("--election-id", type=int, default=1)
     simulate.add_argument("--turnout", type=float, default=1.0, help="fraction of voters who cast a ballot (0.0-1.0)")
     simulate.add_argument("--quorum", type=int, default=0, help="minimum turnout for the result to count (0 = none)")
-    simulate.add_argument("--mode", choices=["single", "approval"], default="single",
-                          help="voting mode: single (default) or approval (bitmask ballots)")
+    simulate.add_argument("--mode", choices=["single", "approval", "ranked"], default="single",
+                          help="voting mode: single (default), approval (bitmask ballots), or ranked (ranking-list ballots)")
     simulate.add_argument("--voters-out", required=True, help="where to write the voter-set JSON")
     simulate.add_argument("--ballots-out", required=True, help="where to write the ballots JSON")
 
@@ -694,9 +763,12 @@ def main(argv: list[str] | None = None) -> int:
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]
             wanted = _parse_hex(args.receipt)
-            found = any(receipt_for_ballot(b, args.election_id) == wanted for b in ballot_list)
+            found = any(receipt_for_ballot(b, args.election_id, mode=args.mode) == wanted for b in ballot_list)
             print("counted" if found else "NOT FOUND")
             return 0 if found else 1
+        elif args.command == "pack-ranking":
+            ranking = [int(part.strip()) for part in args.ranking.split(",") if part.strip()]
+            print(pack_ranking(ranking))
         elif args.command == "simulate-election":
             result = simulate_election(
                 args.voters, args.choices, seed=args.seed,

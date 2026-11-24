@@ -55,6 +55,16 @@ python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
 python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
   --turnout 0.8 --mode approval --voters-out sim-voters.json --ballots-out sim-ballots.json
 python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode approval
+
+# 9. For a ranked election, add --mode ranked instead: each ballot's
+#    `choice` is the ranking list (most preferred first), the tallies
+#    are Borda scores, and `total_votes` counts ballots, not points.
+#    A ranked ballot's receipt uses the packed ranking — get it with
+#    `pack-ranking --ranking 2,0,1` (prints 258) — and `check-receipt`
+#    takes --mode ranked.
+python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
+  --turnout 0.8 --mode ranked --voters-out sim-voters.json --ballots-out sim-ballots.json
+python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode ranked
 ```
 
 ## Commands
@@ -67,11 +77,12 @@ python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode 
 | `root --voters FILE` | Merkle root of the file's commitments, in order. |
 | `proof --voters FILE --index I` | Membership proof for voter `I` (JSON: leaf + proof). |
 | `verify --root R --leaf L --proof P1,P2,...` | Check a proof; exits 1 when invalid. |
-| `audit --ballots FILE --choices N [--mode MODE]` | Recompute a tally; flags duplicate nullifiers and out-of-range choices; exits 1 when invalid. In approval mode (`--mode approval`) each ballot's `choice` is a bitmask and the tallies count one approval per set bit. |
+| `audit --ballots FILE --choices N [--mode MODE]` | Recompute a tally; flags duplicate nullifiers and out-of-range choices; exits 1 when invalid. In approval mode (`--mode approval`) each ballot's `choice` is a bitmask and the tallies count one approval per set bit. In ranked mode (`--mode ranked`) each ballot's `choice` is a ranking list and the tallies are Borda scores. |
 | `audit-results --results FILE --ballots FILE --voters FILE --election-id N [--mode MODE]` | Audit an exported on-chain result against its ballots and voter set (9 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters, quorum); exits 1 on any failure. |
-| `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. For an approval ballot, `--choice` is the bitmask. |
-| `check-receipt --receipt R --ballots FILE --election-id N` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. |
-| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] [--mode MODE] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the audit verdict (9 checks when `--quorum` is set); exits 1 if the audit fails. In approval mode (`--mode approval`) each ballot approves a random non-empty subset of the choices, carried as a bitmask. |
+| `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. For an approval ballot, `--choice` is the bitmask; for a ranked ballot, the packed ranking (see `pack-ranking`). |
+| `pack-ranking --ranking R1,R2,...` | Pack a ranking (most preferred first) into the uint256 a ranked ballot carries in its proof and `BallotCast` event, e.g. `2,0,1` → `258`. |
+| `check-receipt --receipt R --ballots FILE --election-id N [--mode MODE]` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. Pass `--mode ranked` for a ranked ballot list (receipts there use the packed ranking). |
+| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] [--mode MODE] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the audit verdict (9 checks when `--quorum` is set); exits 1 if the audit fails. In approval mode (`--mode approval`) each ballot approves a random non-empty subset of the choices, carried as a bitmask. In ranked mode (`--mode ranked`) each ballot ranks every choice in a random order, carried as a ranking list. |
 
 ## Voter-set file format
 

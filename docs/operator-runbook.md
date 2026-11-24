@@ -60,6 +60,15 @@ approval election the winner is the choice with the most approvals
 (ties to the earliest-listed choice), and the quorum counts ballots,
 not approvals.
 
+For a ranked election — where each voter ranks every choice instead
+of picking one — call `createRankedElection` with the same arguments
+instead. The mode is fixed at creation and never changes:
+`castRankedVote` only works on ranked elections, and `castVote` /
+`castApprovalVote` reject them, so a ballot can never be counted
+under the wrong rules. In a ranked election the winner is the choice
+with the highest Borda score (ties to the earliest-listed choice),
+and the quorum counts ballots, not points.
+
 If the election needs a minimum turnout, set it now with
 `setQuorum(electionId, quorum)` — owner-only, only before the
 voting window opens, `0` means no requirement. A quorum that is
@@ -85,6 +94,16 @@ bitmask: bit `i` set approves choice `i` (at least one bit set, no
 bits above the choice count — an empty mask or an out-of-range bit
 reverts with `InvalidApprovals`). The bitmask is the proof's fourth
 public input, so the proof binds the ballot to the approved set.
+
+In a ranked election voters call `castRankedVote(electionId,
+nullifier, ranking, proof...)` instead, where `ranking` lists every
+choice exactly once, most preferred first. Each rank position scores
+Borda points (`n - 1` for the top rank, down to 0 for the last); a
+short ranking, a duplicate, or an out-of-range choice reverts with
+`InvalidRanking`. The ranking packs into the proof's fourth public
+input (4 bits per rank position, top rank lowest nibble — compute it
+with `python3 tools/voter_tool.py pack-ranking --ranking 2,0,1`), so
+the proof binds the ballot to the exact ranking.
 
 ## 5. During voting
 
@@ -132,7 +151,11 @@ passes. The quick tally-only check (`audit --ballots ballots.json
 For an approval election, pass `--mode approval` to both `audit`
 and `audit-results`: the ballot `choice` values are bitmasks, and
 the audit recomputes the tallies from the set bits (and counts
-ballots, not approvals, toward the total and the quorum).
+ballots, not approvals, toward the total and the quorum). For a
+ranked election, pass `--mode ranked`: the ballot `choice` values
+are ranking lists, and the audit recomputes the tallies as Borda
+scores (and counts ballots, not points, toward the total and the
+quorum).
 
 ## Incidents
 

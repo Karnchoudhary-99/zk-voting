@@ -15,8 +15,12 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///   - tally arithmetic: in single-choice elections the tallies sum to
 ///     totalVotes; in approval elections they sum to between
 ///     totalVotes and totalVotes * choiceCount, with no single tally
-///     above totalVotes — and totalVotes always equals both the
-///     spent-nullifier count and the ghost ballot count;
+///     above totalVotes — and in ranked elections the tallies are
+///     Borda scores: they sum to totalVotes * choiceCount *
+///     (choiceCount - 1) / 2, with no single tally above
+///     totalVotes * (choiceCount - 1). In every mode totalVotes
+///     equals both the spent-nullifier count and the ghost ballot
+///     count;
 ///   - finalization is one-way: finalized tallies never change;
 ///   - the winner is always the first choice with the highest tally;
 ///   - the voter registry enumerates exactly the ghost set, in order;
@@ -48,6 +52,11 @@ contract ZkVotingInvariantsTest is Test {
     ///   vote per ballot). Approval elections sum to between totalVotes
     ///   and totalVotes * choiceCount, and no single tally can exceed
     ///   totalVotes — one ballot approves each choice at most once.
+    ///   Ranked elections sum to totalVotes * choiceCount *
+    ///   (choiceCount - 1) / 2 — every ballot hands out
+    ///   0 + 1 + ... + (choiceCount - 1) Borda points — and no single
+    ///   tally can exceed totalVotes * (choiceCount - 1), the score of
+    ///   being ranked first on every ballot.
     function invariant_talliesMatchNullifiers() public view {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
@@ -55,10 +64,22 @@ contract ZkVotingInvariantsTest is Test {
             uint256 sum;
             for (uint256 c = 0; c < tallies.length; ++c) {
                 assertEq(tallies[c], handler.ghostTallies(id, c), "tally != ghost tally");
-                assertLe(tallies[c], total, "tally above totalVotes");
+                if (handler.ghostIsRanked(id)) {
+                    assertLe(
+                        tallies[c], total * (tallies.length - 1), "ranked tally above totalVotes * (choices - 1)"
+                    );
+                } else {
+                    assertLe(tallies[c], total, "tally above totalVotes");
+                }
                 sum += tallies[c];
             }
-            if (handler.ghostIsApproval(id)) {
+            if (handler.ghostIsRanked(id)) {
+                assertEq(
+                    sum,
+                    total * tallies.length * (tallies.length - 1) / 2,
+                    "ranked tallies do not sum to Borda total"
+                );
+            } else if (handler.ghostIsApproval(id)) {
                 assertGe(sum, total, "approval tallies below totalVotes");
                 assertLe(sum, total * tallies.length, "approval tallies above totalVotes * choices");
             } else {
@@ -192,10 +213,10 @@ contract ZkVotingInvariantsTest is Test {
     /// @dev The mode is fixed at creation and the contract exposes no
     ///   way to change it, so any drift means a ballot was counted
     ///   under the wrong rules.
-    function invariant_approvalModeMatchesGhost() public view {
+    function invariant_votingModeMatchesGhost() public view {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
-            uint256 expected = handler.ghostIsApproval(id) ? 1 : 0;
+            uint256 expected = handler.ghostIsRanked(id) ? 2 : handler.ghostIsApproval(id) ? 1 : 0;
             assertEq(
                 uint256(handler.voting().electionMode(id)), expected, "on-chain mode != ghost mode"
             );
