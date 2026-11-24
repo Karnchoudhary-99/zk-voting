@@ -20,6 +20,8 @@ anywhere Python 3 runs; it is checked against on-chain values in
 Usage (from the repo root)::
 
     python3 tools/voter_tool.py gen-identities --count 5 --seed 42 --out tools/fixtures/voter-set.json
+    python3 tools/voter_tool.py gen-identities --count 5 --seed 42 --random-weights --out weighted-voters.json
+    python3 tools/voter_tool.py weighted-leaf --commitment 0x... --weight 3
     python3 tools/voter_tool.py root --voters tools/fixtures/voter-set.json
     python3 tools/voter_tool.py proof --voters tools/fixtures/voter-set.json --index 0
     python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
@@ -40,12 +42,15 @@ __all__ = [
     "keccak256",
     "compute_commitment",
     "compute_nullifier",
+    "compute_weighted_leaf",
+    "bind_choice_weight",
     "matches_commitment",
     "merkle_root",
     "merkle_proof",
     "verify_proof",
     "generate_identity",
     "generate_voter_set",
+    "voter_weighted_leaves",
     "save_voter_set",
     "load_voter_set",
     "audit_ballots",
@@ -54,6 +59,11 @@ __all__ = [
     "compute_receipt",
     "receipt_for_ballot",
 ]
+
+#: Order of the alt_bn128 scalar field (mirrors ``ZkVoting``'s internal
+#: constant): public inputs must be below this, so the weighted ballot's
+#: bound (choice, weight) input is a keccak hash reduced modulo this.
+SCALAR_FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617
 
 # ---------------------------------------------------------------------------
 # Keccak-256 (pure Python, FIPS 202 / original Keccak padding)
@@ -172,6 +182,35 @@ def matches_commitment(commitment: bytes, secret: int, nullifier_secret: int) ->
     return compute_commitment(secret, nullifier_secret) == commitment
 
 
+def compute_weighted_leaf(commitment: bytes, weight: int) -> bytes:
+    """Weighted leaf: ``keccak256(abi.encode(commitment, weight))``.
+
+    The leaf binds a commitment to its voting weight, so a weighted
+    election's voter root is a Merkle root over these leaves (see
+    ``src/Identity.sol: computeWeightedLeaf``). A voter can never
+    claim more weight than the leaf binds.
+    """
+    if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+        raise ValueError("weight must be a positive integer, got %r" % (weight,))
+    return keccak256(commitment + _u256(weight))
+
+
+def bind_choice_weight(choice: int, weight: int) -> int:
+    """Bind a (choice, weight) pair into one field element.
+
+    The fourth public input of a weighted ballot's proof: the
+    keccak256 hash of the pair, reduced modulo the alt_bn128 scalar
+    field so it is always a valid field element for the real Groth16
+    verifier (a raw keccak hash can exceed the field). Mirrors
+    ``ZkVoting._bindChoiceWeight`` exactly.
+    """
+    if not isinstance(choice, int) or isinstance(choice, bool) or choice < 0:
+        raise ValueError("choice must be a non-negative integer, got %r" % (choice,))
+    if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+        raise ValueError("weight must be a positive integer, got %r" % (weight,))
+    return int.from_bytes(keccak256(_u256(choice) + _u256(weight)), "big") % SCALAR_FIELD
+
+
 def compute_receipt(nullifier: bytes, choice: int, election_id: int) -> bytes:
     """Ballot receipt: ``keccak256(abi.encode(nullifier, choice, electionId))``.
 
@@ -273,29 +312,62 @@ def verify_proof(root: bytes, leaf: bytes, proof: list[bytes]) -> bool:
 # for building the voter root, never something to publish or commit with
 # real secrets. Fixtures in tools/fixtures/ use a fixed seed and are for
 # tests and demos only.
+#
+# A weighted voter set adds a "weight" field per voter (a positive
+# integer): the weighted leaf is keccak256(commitment, weight), and the
+# voter root of a weighted election is built over those leaves
+# (see ``compute_weighted_leaf`` / ``voter_weighted_leaves``).
 
-def generate_identity(rng: random.Random) -> dict:
-    """Generate one voter identity (fresh random secrets + commitment)."""
+def generate_identity(rng: random.Random, weight: int | None = None) -> dict:
+    """Generate one voter identity (fresh random secrets + commitment).
+
+    With ``weight`` the voter also carries a voting weight for weighted
+    elections (recorded in the voter-set file as ``"weight"``).
+    """
     secret = rng.getrandbits(256)
     nullifier_secret = rng.getrandbits(256)
-    return {
+    identity = {
         "secret": "0x%064x" % secret,
         "nullifier_secret": "0x%064x" % nullifier_secret,
         "commitment": "0x" + compute_commitment(secret, nullifier_secret).hex(),
     }
+    if weight is not None:
+        if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+            raise ValueError("weight must be a positive integer, got %r" % (weight,))
+        identity["weight"] = weight
+    return identity
 
 
-def generate_voter_set(count: int, seed: int | None = None) -> list[dict]:
+def generate_voter_set(
+    count: int, seed: int | None = None, weights: list[int] | str | None = None
+) -> list[dict]:
     """Generate ``count`` voter identities.
 
     With a ``seed`` the set is reproducible (fixtures, demos); without
     one it uses system randomness. Duplicate commitments are impossible
     in practice (256-bit secrets) but are rejected defensively.
+
+    ``weights`` assigns voting weights for weighted elections: a list
+    of ``count`` positive integers (one per voter, in order), or
+    ``"random"`` to draw seeded weights 1-5 (reproducible when
+    ``seed`` is given). Without weights the voters carry none, and
+    ``voter_weighted_leaves`` refuses the set — a weighted election
+    needs weights for every voter.
     """
     if count < 1:
         raise ValueError("voter set needs at least one voter")
     rng = random.Random(seed) if seed is not None else random.SystemRandom()
-    voters = [generate_identity(rng) for _ in range(count)]
+    if weights == "random":
+        weights = [rng.randint(1, 5) for _ in range(count)]
+    elif weights is not None:
+        if len(weights) != count:
+            raise ValueError("need %d weights, got %d" % (count, len(weights)))
+        for weight in weights:
+            if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+                raise ValueError("weights must be positive integers, got %r" % (weight,))
+    voters = [
+        generate_identity(rng, None if weights is None else weights[i]) for i in range(count)
+    ]
     commitments = [v["commitment"] for v in voters]
     if len(set(commitments)) != len(commitments):
         raise ValueError("duplicate commitment generated; retry with another seed")
@@ -305,6 +377,22 @@ def generate_voter_set(count: int, seed: int | None = None) -> list[dict]:
 def voter_commitments(voters: list[dict]) -> list[bytes]:
     """Commitments of a voter set, in order, as raw 32-byte values."""
     return [bytes.fromhex(v["commitment"][2:]) for v in voters]
+
+
+def voter_weighted_leaves(voters: list[dict]) -> list[bytes]:
+    """Weighted leaves of a voter set, in order, as raw 32-byte values.
+
+    Every voter needs a ``"weight"`` field (a positive integer); a set
+    without weights raises — a weighted election's root is over
+    weighted leaves, and a bare commitment has no weight to bind.
+    """
+    leaves = []
+    for voter in voters:
+        weight = voter.get("weight")
+        if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+            raise ValueError("voter %s has no positive weight" % voter.get("commitment", "?"))
+        leaves.append(compute_weighted_leaf(bytes.fromhex(voter["commitment"][2:]), weight))
+    return leaves
 
 
 def save_voter_set(path: str, voters: list[dict]) -> None:
@@ -332,6 +420,9 @@ def load_voter_set(path: str) -> list[dict]:
             int(voter["nullifier_secret"], 16),
         ):
             raise ValueError("%s: commitment does not match its secrets" % path)
+        weight = voter.get("weight")
+        if weight is not None and (not isinstance(weight, int) or isinstance(weight, bool) or weight < 1):
+            raise ValueError("%s: voter weight must be a positive integer, got %r" % (path, weight))
     return voters
 
 
@@ -647,7 +738,15 @@ def main(argv: list[str] | None = None) -> int:
     gen = sub.add_parser("gen-identities", help="generate a voter set and save it as JSON")
     gen.add_argument("--count", type=int, required=True)
     gen.add_argument("--seed", type=int, default=None, help="reproducible set when given")
+    gen.add_argument("--weights", default=None,
+                     help="comma-separated weights, one per voter (weighted elections)")
+    gen.add_argument("--random-weights", action="store_true",
+                     help="draw seeded weights 1-5 per voter (weighted elections)")
     gen.add_argument("--out", required=True)
+
+    weighted_leaf = sub.add_parser("weighted-leaf", help="compute a weighted leaf for a commitment + weight")
+    weighted_leaf.add_argument("--commitment", required=True, help="0x hex identity commitment")
+    weighted_leaf.add_argument("--weight", type=int, required=True)
 
     commitment = sub.add_parser("commitment", help="compute an identity commitment")
     commitment.add_argument("--secret", required=True)
@@ -722,9 +821,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "gen-identities":
-            voters = generate_voter_set(args.count, seed=args.seed)
+            if args.weights is not None and args.random_weights:
+                raise ValueError("pass --weights or --random-weights, not both")
+            weights: list[int] | str | None = None
+            if args.weights is not None:
+                weights = [int(part.strip()) for part in args.weights.split(",") if part.strip()]
+            elif args.random_weights:
+                weights = "random"
+            voters = generate_voter_set(args.count, seed=args.seed, weights=weights)
             save_voter_set(args.out, voters)
             print("wrote %d voters to %s" % (len(voters), args.out))
+        elif args.command == "weighted-leaf":
+            print(_hex(compute_weighted_leaf(_parse_hex(args.commitment), args.weight)))
         elif args.command == "commitment":
             print(_hex(compute_commitment(_parse_u256(args.secret), _parse_u256(args.nullifier_secret))))
         elif args.command == "nullifier":
