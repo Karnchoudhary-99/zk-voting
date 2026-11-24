@@ -69,6 +69,24 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   a partial ranking, a duplicate, or an out-of-range index
 ///   reverts (`InvalidRanking`).
 ///
+///   A weighted election (`createWeightedElection`) gives each voter a
+///   weight — a token balance, a stake, a share count — and counts
+///   each ballot at its weight: the tally for a choice is the sum of
+///   the weights of the ballots cast for it, and the winner is the
+///   highest weighted tally (ties go to the earliest-listed choice).
+///   The voter root is over weighted leaves
+///   (`Identity.computeWeightedLeaf`: keccak256(commitment, weight)),
+///   and the ballot binds its choice and weight together in the
+///   proof's fourth public input as keccak256(choice, weight) reduced
+///   modulo the alt_bn128 scalar field — the reduction keeps the input
+///   a valid field element, which `Groth16Verifier` requires, while
+///   the proof still binds the ballot to exactly one (choice, weight)
+///   pair. A zero weight reverts (`ZeroWeight`): a weightless ballot
+///   would spend a nullifier while counting for nothing. `totalVotes`
+///   still counts ballots, not weight, and the quorum counts ballots
+///   too — a single heavy voter can win the tally but cannot meet a
+///   quorum on their own.
+///
 ///   Time model: `registrationDeadline` is when registration for the
 ///   election closes, `votingStart`/`votingEnd` bound the ballot window,
 ///   and `finalize` may only run after `votingEnd`. The authority calls
@@ -86,10 +104,13 @@ contract ZkVoting is Ownable {
     ///   carried as a bitmask (bit i = choice i approved).
     ///   Ranked: one ballot ranks every choice (a permutation), and
     ///   each choice scores Borda points (n - 1 for first, 0 for last).
+    ///   Weighted: one ballot votes for exactly one choice, counted at
+    ///   the voter's weight; tallies are weighted sums.
     enum VotingMode {
         Single,
         Approval,
-        Ranked
+        Ranked,
+        Weighted
     }
 
     struct Election {
@@ -212,7 +233,30 @@ contract ZkVoting is Ownable {
         );
     }
 
-    /// @notice Shared election creation for both voting modes.
+    /// @notice Create a weighted election with a snapshotted voter root.
+    /// @dev Same rules as `createElection`, except each ballot counts at
+    ///   the voter's weight (see `castWeightedVote`) and the tallies are
+    ///   weighted sums. The voter root MUST be over weighted leaves
+    ///   (`Identity.computeWeightedLeaf` of each commitment and its
+    ///   weight) — a root over bare commitments has no weight for the
+    ///   proof to bind, and every weighted ballot would fail
+    ///   verification in a real circuit. The mode is fixed at creation
+    ///   and never changes.
+    function createWeightedElection(
+        string calldata title,
+        string[] calldata choices,
+        bytes32 voterRoot,
+        IVerifier verifier_,
+        uint256 registrationDeadline,
+        uint256 votingStart,
+        uint256 votingEnd
+    ) external onlyOwner returns (uint256 electionId) {
+        return _createElection(
+            title, choices, voterRoot, verifier_, registrationDeadline, votingStart, votingEnd, VotingMode.Weighted
+        );
+    }
+
+    /// @notice Shared election creation for all voting modes.
     function _createElection(
         string calldata title,
         string[] calldata choices,
@@ -509,7 +553,7 @@ contract ZkVoting is Ownable {
         return election.verifier;
     }
 
-    /// @notice One election's voting mode (Single, Approval or Ranked).
+    /// @notice One election's voting mode (Single, Approval, Ranked or Weighted).
     /// @dev The mode is not part of `getElection`'s tuple — read it
     ///   here. (Eleven return values overflow the EVM stack, so the
     ///   mode gets its own getter, like the pinned verifier.)
