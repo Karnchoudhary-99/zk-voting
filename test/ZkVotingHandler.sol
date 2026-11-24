@@ -192,7 +192,10 @@ contract ZkVotingHandler is Test {
         }
         registeredList.pop();
         delete ghostRegistered[commitment];
-        delete ghostWeight[commitment];
+        // The weight is NOT deleted: it is a property of the identity
+        // (weightOf), not of the registration, and an election created
+        // before the revoke still counts that identity's ballots at
+        // the weight bound into its leaf.
         unchecked {
             ++actionsTaken;
         }
@@ -286,7 +289,7 @@ contract ZkVotingHandler is Test {
         uint256 electionId = 1 + (electionSeed % electionsCreated);
         if (ghostFinalized[electionId]) return;
         if (ghostCancelled[electionId]) return;
-        if (ghostIsApproval[electionId] || ghostIsRanked[electionId]) return;
+        if (ghostIsApproval[electionId] || ghostIsRanked[electionId] || ghostIsWeighted[electionId]) return;
         if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
             return;
         }

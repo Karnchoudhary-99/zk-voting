@@ -18,7 +18,9 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///     above totalVotes — and in ranked elections the tallies are
 ///     Borda scores: they sum to totalVotes * choiceCount *
 ///     (choiceCount - 1) / 2, with no single tally above
-///     totalVotes * (choiceCount - 1). In every mode totalVotes
+///     totalVotes * (choiceCount - 1). In weighted elections the
+///     tallies are weighted sums: they sum to the total weight cast,
+///     with no single tally above it. In every mode totalVotes
 ///     equals both the spent-nullifier count and the ghost ballot
 ///     count;
 ///   - finalization is one-way: finalized tallies never change;
@@ -56,7 +58,9 @@ contract ZkVotingInvariantsTest is Test {
     ///   (choiceCount - 1) / 2 — every ballot hands out
     ///   0 + 1 + ... + (choiceCount - 1) Borda points — and no single
     ///   tally can exceed totalVotes * (choiceCount - 1), the score of
-    ///   being ranked first on every ballot.
+    ///   being ranked first on every ballot. Weighted elections sum to
+    ///   the total weight cast, and no single tally can exceed it —
+    ///   every ballot adds its own weight to exactly one choice.
     function invariant_talliesMatchNullifiers() public view {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
@@ -68,6 +72,8 @@ contract ZkVotingInvariantsTest is Test {
                     assertLe(
                         tallies[c], total * (tallies.length - 1), "ranked tally above totalVotes * (choices - 1)"
                     );
+                } else if (handler.ghostIsWeighted(id)) {
+                    assertLe(tallies[c], handler.ghostTotalWeight(id), "weighted tally above total weight cast");
                 } else {
                     assertLe(tallies[c], total, "tally above totalVotes");
                 }
@@ -82,6 +88,8 @@ contract ZkVotingInvariantsTest is Test {
             } else if (handler.ghostIsApproval(id)) {
                 assertGe(sum, total, "approval tallies below totalVotes");
                 assertLe(sum, total * tallies.length, "approval tallies above totalVotes * choices");
+            } else if (handler.ghostIsWeighted(id)) {
+                assertEq(sum, handler.ghostTotalWeight(id), "weighted tallies do not sum to total weight cast");
             } else {
                 assertEq(sum, total, "tallies do not sum to totalVotes");
             }
@@ -130,11 +138,14 @@ contract ZkVotingInvariantsTest is Test {
     }
 
     /// @notice Every election's voter root is the snapshot taken at creation.
+    /// @dev The snapshot is over the election's leaves: bare commitments
+    ///   for single/approval/ranked elections, weighted leaves for
+    ///   weighted ones — the handler records the actual root inputs.
     function invariant_voterRootIsCreationSnapshot() public view {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
-            bytes32[] memory voters = handler.electionVoterList(id);
-            bytes32 expected = Merkle.computeRoot(voters);
+            bytes32[] memory leaves = handler.electionLeafList(id);
+            bytes32 expected = Merkle.computeRoot(leaves);
             (,, bytes32 root,,,,,,,) = handler.voting().getElection(id);
             assertEq(root, expected, "voter root != creation snapshot root");
         }
@@ -216,7 +227,9 @@ contract ZkVotingInvariantsTest is Test {
     function invariant_votingModeMatchesGhost() public view {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
-            uint256 expected = handler.ghostIsRanked(id) ? 2 : handler.ghostIsApproval(id) ? 1 : 0;
+            uint256 expected = handler.ghostIsWeighted(id)
+                ? 3
+                : handler.ghostIsRanked(id) ? 2 : handler.ghostIsApproval(id) ? 1 : 0;
             assertEq(
                 uint256(handler.voting().electionMode(id)), expected, "on-chain mode != ghost mode"
             );
