@@ -6,7 +6,7 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 /// @title ResultsJson — build election-results JSON from on-chain reads
 /// @notice Produces the exact JSON shape the off-chain auditor expects
 ///   (`tools/voter_tool.py audit-results`): election id, title, choices,
-///   voter root, tallies, total, winner, finalized and cancelled flags.
+///   voter root, tallies, total, winner, quorum, finalized and cancelled flags.
 ///   The ballots file is built separately with `ballotsJson`, from the
 ///   nullifiers + choices the operator collected off `BallotCast`
 ///   events — ballots are events, not contract storage, so no contract
@@ -43,19 +43,37 @@ library ResultsJson {
             if (i > 0) json = string.concat(json, ",");
             json = string.concat(json, _uintToString(tallies[i]));
         }
-        json = string.concat(
-            json,
+        json = string.concat(json, _resultsTail(voting, electionId, totalVotes, winningChoice, finalized, cancelled));
+        return json;
+    }
+
+    /// @notice Tail of the results JSON: total, winner, quorum, flags.
+    /// @dev Split out of `electionResultsJson`: building the whole
+    ///   object in one function overflows the EVM stack (the same
+    ///   16-slot limit behind the `getElection` note in ZkVoting).
+    ///   The quorum is read here, not by the caller, for the same
+    ///   reason — an inline external call tips the caller over.
+    function _resultsTail(
+        ZkVoting voting,
+        uint256 electionId,
+        uint256 totalVotes,
+        uint256 winningChoice,
+        bool finalized,
+        bool cancelled
+    ) internal view returns (string memory) {
+        return string.concat(
             "],\"total_votes\":",
             _uintToString(totalVotes),
             ",\"winning_choice\":",
             _uintToString(winningChoice),
+            ",\"quorum\":",
+            _uintToString(voting.quorumOf(electionId)),
             ",\"finalized\":",
             finalized ? "true" : "false",
             ",\"cancelled\":",
             cancelled ? "true" : "false",
             "}"
         );
-        return json;
     }
 
     /// @notice JSON for a ballot list: `{"ballots": [{"nullifier", "choice"}]}`.
