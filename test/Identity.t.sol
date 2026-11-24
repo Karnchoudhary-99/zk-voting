@@ -56,6 +56,30 @@ contract IdentityTest is Test {
         assertTrue(nullifier != commitment);
     }
 
+    function test_weightedLeafIsDeterministic() public pure {
+        bytes32 commitment = Identity.computeCommitment(SECRET, NULLIFIER_SECRET);
+        bytes32 first = Identity.computeWeightedLeaf(commitment, 3);
+        bytes32 second = Identity.computeWeightedLeaf(commitment, 3);
+        assertEq(first, second);
+    }
+
+    function test_weightedLeafChangesWithWeightOrCommitment() public pure {
+        bytes32 commitment = Identity.computeCommitment(SECRET, NULLIFIER_SECRET);
+        bytes32 base = Identity.computeWeightedLeaf(commitment, 3);
+        assertTrue(Identity.computeWeightedLeaf(commitment, 4) != base);
+        assertTrue(Identity.computeWeightedLeaf(commitment, 0) != base);
+        bytes32 other = Identity.computeCommitment(SECRET + 1, NULLIFIER_SECRET);
+        assertTrue(Identity.computeWeightedLeaf(other, 3) != base);
+    }
+
+    function test_weightedLeafIsNotTheCommitment() public pure {
+        // The weighted leaf must not leak the bare commitment: a weighted
+        // election's root is over leaves, so the commitment itself must
+        // stay hidden behind the leaf hash.
+        bytes32 commitment = Identity.computeCommitment(SECRET, NULLIFIER_SECRET);
+        assertTrue(Identity.computeWeightedLeaf(commitment, 3) != commitment);
+    }
+
     function test_commitmentIsNotReversibleFromNullifier() public pure {
         // The nullifier is derived from the nullifier secret only; the
         // commitment additionally binds the identity secret, so the two

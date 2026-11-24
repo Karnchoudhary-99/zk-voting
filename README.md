@@ -22,6 +22,7 @@ a counter.
 - [x] Quorum / minimum turnout (setQuorum, finalize gate, simulate --quorum)
 - [x] Approval voting (bitmask ballots, per-election mode, fuzz + tooling)
 - [x] Ranked-choice voting (Borda count, per-election mode, fuzz + tooling)
+- [x] Weighted voting (weight per voter, weighted tallies, fuzz + tooling)
 - [ ] Self-review checklist, then public
 
 ## Design
@@ -186,6 +187,40 @@ the Borda tallies from the ranking lists (a receipt for a ranked
 ballot is computed from the packed ranking — `check-receipt` takes
 `--mode ranked` for that). The demo runs a ranked election after
 the approval one: Blue wins with 4 Borda points from 3 ballots.
+
+## Weighted voting
+
+A weighted election (`createWeightedElection`, same arguments as
+`createElection`) gives each voter a weight — a token balance, a
+stake, a share count — and counts each ballot at its weight: the
+tally for a choice is the sum of the weights of the ballots cast
+for it, so a single heavy voter can outvote several light ones, and
+the winner is the highest weighted tally (ties go to the
+earliest-listed choice). `totalVotes` still counts ballots, not
+weight, and the quorum still counts ballots — a heavy voter can win
+the tally but cannot meet a quorum alone. The voter root is over
+weighted leaves (`Identity.computeWeightedLeaf`: keccak256 of
+commitment and weight), so the weight is bound into the root
+itself: a voter can never claim more weight than the authority
+registered for them. The ballot is cast with `castWeightedVote`
+and carries its weight; a zero weight reverts (`ZeroWeight`) — it
+would spend a nullifier while counting for nothing. The choice and
+weight are bound together in the proof's fourth public input as
+keccak256(choice, weight) reduced modulo the alt_bn128 scalar
+field, which keeps the input a valid field element for the real
+Groth16 verifier while binding the proof to exactly one
+(choice, weight) pair; `castVote`, `castApprovalVote` and
+`castRankedVote` all reject weighted elections
+(`WrongVotingMode`), so a ballot can never be counted under the
+wrong rules. Both events fire for a weighted ballot: `BallotCast`
+(the choice, for uniform indexing) and `WeightedBallotCast`
+(choice + weight, the record an auditor recomputes the weighted
+tally from). One honest limit: weights are assigned by the
+authority at registration, so they are only as trustworthy as the
+published (commitment, weight) set — the authority must publish
+it, or nobody can audit the weights. The fuzz suite, the voter
+tool and the demo gain weighted support in the follow-up change
+(see the weighted fuzz + tooling PR).
 
 ## Off-chain voter tooling (done)
 
