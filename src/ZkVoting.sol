@@ -57,6 +57,18 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   single-choice elections and `castApprovalVote` only on approval
 ///   ones, so a ballot can never be counted under the wrong rules.
 ///
+///   A ranked election (`createRankedElection`) lets each voter rank
+///   every choice from most to least preferred, and counts Borda
+///   points: the top-ranked choice gets `n - 1` points, the next
+///   `n - 2`, down to 0 for the last. The tally for a choice is its
+///   total Borda score and the winner is the highest score (ties go
+///   to the earliest-listed choice). The ranking is packed into the
+///   proof's fourth public input — 4 bits per rank position, so up
+///   to 16 choices fit in 64 bits — which binds the ballot to the
+///   exact ranking. A ballot must rank every choice exactly once:
+///   a partial ranking, a duplicate, or an out-of-range index
+///   reverts (`InvalidRanking`).
+///
 ///   Time model: `registrationDeadline` is when registration for the
 ///   election closes, `votingStart`/`votingEnd` bound the ballot window,
 ///   and `finalize` may only run after `votingEnd`. The authority calls
@@ -72,9 +84,12 @@ contract ZkVoting is Ownable {
     /// @dev Single: one ballot votes for exactly one choice.
     ///   Approval: one ballot approves any subset of the choices,
     ///   carried as a bitmask (bit i = choice i approved).
+    ///   Ranked: one ballot ranks every choice (a permutation), and
+    ///   each choice scores Borda points (n - 1 for first, 0 for last).
     enum VotingMode {
         Single,
-        Approval
+        Approval,
+        Ranked
     }
 
     struct Election {
@@ -133,6 +148,7 @@ contract ZkVoting is Ownable {
     error QuorumNotMet(uint256 electionId, uint256 totalVotes, uint256 quorum);
     error WrongVotingMode(uint256 electionId);
     error InvalidApprovals(uint256 approvals);
+    error InvalidRanking();
 
     constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
         if (address(verifier_) == address(0) || address(nullifierRegistry_) == address(0)) revert ZeroAddress();
@@ -175,6 +191,24 @@ contract ZkVoting is Ownable {
     ) external onlyOwner returns (uint256 electionId) {
         return _createElection(
             title, choices, voterRoot, verifier_, registrationDeadline, votingStart, votingEnd, VotingMode.Approval
+        );
+    }
+
+    /// @notice Create a ranked-choice (Borda) election with a snapshotted voter root.
+    /// @dev Same rules as `createElection`, except each ballot ranks
+    ///   every choice (see `castRankedVote`) and the tallies are Borda
+    ///   scores. The mode is fixed at creation and never changes.
+    function createRankedElection(
+        string calldata title,
+        string[] calldata choices,
+        bytes32 voterRoot,
+        IVerifier verifier_,
+        uint256 registrationDeadline,
+        uint256 votingStart,
+        uint256 votingEnd
+    ) external onlyOwner returns (uint256 electionId) {
+        return _createElection(
+            title, choices, voterRoot, verifier_, registrationDeadline, votingStart, votingEnd, VotingMode.Ranked
         );
     }
 
@@ -301,6 +335,74 @@ contract ZkVoting is Ownable {
         emit BallotCast(electionId, nullifier, approvals);
     }
 
+    /// @notice Cast a ranked ballot during the voting window.
+    /// @dev Only for ranked elections (`createRankedElection`).
+    ///   `ranking` lists every choice exactly once, most preferred
+    ///   first: `ranking[0]` is the voter's top choice. Each choice
+    ///   scores Borda points — `n - 1` for the top rank, down to 0
+    ///   for the last — so the tallies are Borda scores and can sum
+    ///   to `totalVotes * n * (n - 1) / 2`; `totalVotes` still counts
+    ///   ballots, and the quorum counts ballots too. The ranking is
+    ///   packed into the proof's fourth public input (4 bits per rank
+    ///   position, top rank in the lowest nibble), so the proof binds
+    ///   the ballot to the exact ranking. A ranking that is short,
+    ///   repeats a choice, or names an out-of-range choice reverts
+    ///   (`InvalidRanking`).
+    function castRankedVote(
+        uint256 electionId,
+        bytes32 nullifier,
+        uint256[] calldata ranking,
+        uint256[2] calldata proofA,
+        uint256[2][2] calldata proofB,
+        uint256[2] calldata proofC
+    ) external {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (election.mode != VotingMode.Ranked) revert WrongVotingMode(electionId);
+        if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
+        if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
+        if (nullifier == bytes32(0)) revert ZeroNullifier();
+        uint256 packed = _packRanking(ranking, election.choices.length);
+
+        uint256[] memory input = new uint256[](4);
+        input[0] = uint256(election.voterRoot);
+        input[1] = uint256(nullifier);
+        input[2] = electionId;
+        input[3] = packed;
+        if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
+
+        nullifierRegistry.spendNullifier(electionId, nullifier);
+        uint256 n = election.choices.length;
+        for (uint256 i = 0; i < n; ++i) {
+            unchecked {
+                election.tallies[ranking[i]] += n - 1 - i;
+            }
+        }
+        unchecked {
+            ++election.totalVotes;
+        }
+        emit BallotCast(electionId, nullifier, packed);
+    }
+
+    /// @notice Validate a ranking and pack it into one uint256.
+    /// @dev The ranking must be a permutation of `0 .. n - 1`. Each
+    ///   choice occupies 4 bits, top rank in the lowest nibble, so at
+    ///   most 16 choices fit (the election cap). Duplicates are caught
+    ///   with a seen-bitmask — a repeated choice sets a bit twice.
+    function _packRanking(uint256[] calldata ranking, uint256 choiceCount) internal pure returns (uint256 packed) {
+        if (ranking.length != choiceCount) revert InvalidRanking();
+        uint256 seen;
+        for (uint256 i = 0; i < ranking.length; ++i) {
+            uint256 choice = ranking[i];
+            if (choice >= choiceCount) revert InvalidRanking();
+            uint256 bit = 1 << choice;
+            if (seen & bit != 0) revert InvalidRanking();
+            seen |= bit;
+            packed |= choice << (4 * i);
+        }
+    }
+
     /// @notice Finalize an election after its voting window has ended.
     /// @dev Finalization is one-way: results become immutable. The
     ///   winner is the first choice with the highest tally (ties go to
@@ -407,7 +509,7 @@ contract ZkVoting is Ownable {
         return election.verifier;
     }
 
-    /// @notice One election's voting mode (Single or Approval).
+    /// @notice One election's voting mode (Single, Approval or Ranked).
     /// @dev The mode is not part of `getElection`'s tuple — read it
     ///   here. (Eleven return values overflow the EVM stack, so the
     ///   mode gets its own getter, like the pinned verifier.)
