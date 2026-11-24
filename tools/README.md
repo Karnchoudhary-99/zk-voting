@@ -37,6 +37,13 @@ ZK_VOTING=0x... ELECTION_ID=1 forge script script/ExportResults.s.sol --rpc-url 
 python3 tools/voter_tool.py audit-results \
   --results exports/election-1-results.json \
   --ballots ballots.json --voters voters.json --election-id 1
+
+# 7. Dry-run a whole election off-chain first (no chain needed):
+#    10 voters, 3 choices, 80% turnout, reproducible with --seed 7.
+#    Writes the voter set and the ballots, prints the tally and the
+#    8-check audit verdict; exits 1 if the audit fails.
+python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
+  --turnout 0.8 --voters-out sim-voters.json --ballots-out sim-ballots.json
 ```
 
 ## Commands
@@ -53,6 +60,7 @@ python3 tools/voter_tool.py audit-results \
 | `audit-results --results FILE --ballots FILE --voters FILE --election-id N` | Audit an exported on-chain result against its ballots and voter set (8 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters); exits 1 on any failure. |
 | `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. |
 | `check-receipt --receipt R --ballots FILE --election-id N` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. |
+| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the 8-check audit verdict; exits 1 if the audit fails. |
 
 ## Voter-set file format
 

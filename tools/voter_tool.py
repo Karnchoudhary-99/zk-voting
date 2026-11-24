@@ -25,6 +25,8 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
     python3 tools/voter_tool.py audit-results --results exports/election-1-results.json \\
         --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json --election-id 1
+    python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \\
+        --voters-out sim-voters.json --ballots-out sim-ballots.json
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ __all__ = [
     "load_voter_set",
     "audit_ballots",
     "audit_results",
+    "simulate_election",
     "compute_receipt",
     "receipt_for_ballot",
 ]
@@ -420,6 +423,84 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
         "valid": all(checks.values()),
     }
 
+
+def simulate_election(
+    voter_count: int,
+    choice_count: int,
+    seed: int | None = None,
+    election_id: int = 1,
+    turnout: float = 1.0,
+) -> dict:
+    """Simulate a whole election off-chain, end to end.
+
+    Generates a voter set (seeded when ``seed`` is given), builds its
+    Merkle root, then has a ``turnout`` fraction of the voters cast
+    ballots with random choices — in a shuffled casting order, like a
+    real election day. The result carries the voter set, the root, the
+    ballot list (``{"nullifier": "0x...", "choice": int}``, the same
+    shape ``audit`` and ``audit-results`` read), each voter's ballot
+    receipt, the recomputed tally, and the full 8-check
+    ``audit_results`` verdict on the simulated result.
+
+    The point is a dry run before a real election: the authority can
+    generate a voter set, hand the root to ``ZkVoting.createElection``,
+    and check that the ballots the tool produces audit cleanly — and
+    a demo or test can run an election without touching a chain. The
+    simulation deliberately has no proofs (there is no circuit yet,
+    see the README): ballots here are nullifier + choice only, which
+    is exactly what the on-chain ``BallotCast`` events carry.
+    """
+    if voter_count < 1:
+        raise ValueError("simulation needs at least one voter")
+    if choice_count < 2:
+        raise ValueError("an election needs at least 2 choices (ZkVoting.MIN_CHOICES)")
+    if not 0.0 <= turnout <= 1.0:
+        raise ValueError("turnout must be between 0.0 and 1.0, got %r" % (turnout,))
+
+    voters = generate_voter_set(voter_count, seed=seed)
+    root = merkle_root(voter_commitments(voters))
+
+    # A separate stream from identity generation, so the same seed
+    # reproduces the same voters AND the same ballots.
+    rng = random.Random(seed) if seed is not None else random.SystemRandom()
+    order = list(range(voter_count))
+    rng.shuffle(order)
+    voting_count = int(round(voter_count * turnout))
+
+    ballots: list[dict] = []
+    receipts: dict[int, str] = {}
+    for index in order[:voting_count]:
+        voter = voters[index]
+        choice = rng.randrange(choice_count)
+        nullifier = compute_nullifier(int(voter["nullifier_secret"], 16), election_id)
+        ballots.append({"nullifier": "0x" + nullifier.hex(), "choice": choice})
+        receipts[index] = "0x" + compute_receipt(nullifier, choice, election_id).hex()
+
+    recomputed = audit_ballots(ballots, choice_count)
+    results = {
+        "election_id": election_id,
+        "title": "Simulated election",
+        "choices": ["Choice %d" % c for c in range(choice_count)],
+        "voter_root": "0x" + root.hex(),
+        "tallies": recomputed["tallies"],
+        "total_votes": recomputed["total_votes"],
+        "winning_choice": recomputed["winning_choice"],
+        "finalized": True,
+        "cancelled": False,
+    }
+    audit = audit_results(results, ballots, voters, election_id)
+    return {
+        "election_id": election_id,
+        "voters": voters,
+        "voter_root": "0x" + root.hex(),
+        "ballots": ballots,
+        "receipts": receipts,
+        "tallies": recomputed["tallies"],
+        "total_votes": recomputed["total_votes"],
+        "winning_choice": recomputed["winning_choice"],
+        "audit": audit,
+    }
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -499,6 +580,18 @@ def main(argv: list[str] | None = None) -> int:
     check_receipt.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     check_receipt.add_argument("--election-id", type=int, required=True)
 
+    simulate = sub.add_parser(
+        "simulate-election",
+        help="simulate a whole election off-chain: voter set, root, ballots, tally + audit",
+    )
+    simulate.add_argument("--voters", type=int, required=True, help="number of voters to generate")
+    simulate.add_argument("--choices", type=int, required=True, help="number of choices (at least 2)")
+    simulate.add_argument("--seed", type=int, default=None, help="reproducible simulation when given")
+    simulate.add_argument("--election-id", type=int, default=1)
+    simulate.add_argument("--turnout", type=float, default=1.0, help="fraction of voters who cast a ballot (0.0-1.0)")
+    simulate.add_argument("--voters-out", required=True, help="where to write the voter-set JSON")
+    simulate.add_argument("--ballots-out", required=True, help="where to write the ballots JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "gen-identities":
@@ -546,6 +639,27 @@ def main(argv: list[str] | None = None) -> int:
             found = any(receipt_for_ballot(b, args.election_id) == wanted for b in ballot_list)
             print("counted" if found else "NOT FOUND")
             return 0 if found else 1
+        elif args.command == "simulate-election":
+            result = simulate_election(
+                args.voters, args.choices, seed=args.seed,
+                election_id=args.election_id, turnout=args.turnout,
+            )
+            save_voter_set(args.voters_out, result["voters"])
+            with open(args.ballots_out, "w", encoding="utf-8") as handle:
+                json.dump({"ballots": result["ballots"]}, handle, indent=2)
+                handle.write("\n")
+            print(json.dumps({
+                "election_id": result["election_id"],
+                "voter_root": result["voter_root"],
+                "voters": len(result["voters"]),
+                "ballots_cast": len(result["ballots"]),
+                "tallies": result["tallies"],
+                "total_votes": result["total_votes"],
+                "winning_choice": result["winning_choice"],
+                "audit_valid": result["audit"]["valid"],
+                "audit_checks": result["audit"]["checks"],
+            }, indent=2))
+            return 0 if result["audit"]["valid"] else 1
     except (ValueError, IndexError, FileNotFoundError, json.JSONDecodeError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2

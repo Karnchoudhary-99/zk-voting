@@ -30,6 +30,7 @@ from voter_tool import (  # noqa: E402
     merkle_root,
     receipt_for_ballot,
     save_voter_set,
+    simulate_election,
     verify_proof,
     voter_commitments,
 )
@@ -331,3 +332,89 @@ def test_cli_receipt_and_check_receipt(tmp_path):
         "--ballots", str(ballots_file), "--election-id", "1", cwd=repo,
     )
     assert missing.returncode == 1 and missing.stdout.strip() == "NOT FOUND"
+
+
+def test_simulate_election_is_deterministic():
+    first = simulate_election(10, 3, seed=7, election_id=1, turnout=0.8)
+    second = simulate_election(10, 3, seed=7, election_id=1, turnout=0.8)
+    assert first == second
+    # A different seed changes the voters and the ballots.
+    other = simulate_election(10, 3, seed=8, election_id=1, turnout=0.8)
+    assert other["voter_root"] != first["voter_root"]
+    assert other["ballots"] != first["ballots"]
+
+
+def test_simulate_election_turnout_bounds():
+    none = simulate_election(5, 2, seed=3, election_id=1, turnout=0.0)
+    assert none["ballots"] == []
+    assert none["tallies"] == [0, 0]
+    assert none["total_votes"] == 0
+    assert none["audit"]["valid"] is True
+    all_voted = simulate_election(5, 2, seed=3, election_id=1, turnout=1.0)
+    assert len(all_voted["ballots"]) == 5
+    assert all_voted["total_votes"] == 5
+    assert all_voted["audit"]["valid"] is True
+
+
+def test_simulate_election_audit_passes_and_receipts_check():
+    result = simulate_election(12, 3, seed=42, election_id=2, turnout=0.75)
+    assert result["audit"]["valid"] is True
+    assert all(result["audit"]["checks"].values())
+    # Tallies recompute from the ballots, and every receipt in the
+    # result matches the ballot it was computed from.
+    recomputed = audit_ballots(result["ballots"], 3)
+    assert recomputed["tallies"] == result["tallies"]
+    assert recomputed["total_votes"] == result["total_votes"]
+    assert recomputed["winning_choice"] == result["winning_choice"]
+    assert len(result["receipts"]) == len(result["ballots"])
+    for index, receipt in result["receipts"].items():
+        ballot = next(
+            b for b in result["ballots"]
+            if b["nullifier"] == "0x" + compute_nullifier(
+                int(result["voters"][index]["nullifier_secret"], 16), 2
+            ).hex()
+        )
+        assert receipt_for_ballot(ballot, 2).hex() == receipt[2:]
+    # The root is the Merkle root of the generated voter set.
+    assert result["voter_root"] == "0x" + merkle_root(
+        voter_commitments(result["voters"])
+    ).hex()
+
+
+def test_simulate_election_rejects_bad_args():
+    with pytest.raises(ValueError):
+        simulate_election(0, 2, seed=1)
+    with pytest.raises(ValueError):
+        simulate_election(5, 1, seed=1)
+    with pytest.raises(ValueError):
+        simulate_election(5, 2, seed=1, turnout=1.5)
+    with pytest.raises(ValueError):
+        simulate_election(5, 2, seed=1, turnout=-0.1)
+
+
+def test_cli_simulate_election_writes_files_and_prints_summary(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    voters_file = tmp_path / "sim-voters.json"
+    ballots_file = tmp_path / "sim-ballots.json"
+    run = _run_cli(
+        "simulate-election", "--voters", "10", "--choices", "3", "--seed", "7",
+        "--election-id", "1", "--turnout", "0.8",
+        "--voters-out", str(voters_file), "--ballots-out", str(ballots_file),
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["audit_valid"] is True
+    assert summary["ballots_cast"] == 8
+    assert summary["total_votes"] == 8
+    assert sum(summary["tallies"]) == 8
+    voters = load_voter_set(str(voters_file))
+    assert len(voters) == 10
+    ballots = json.loads(ballots_file.read_text(encoding="utf-8"))["ballots"]
+    assert len(ballots) == 8
+    # The written files audit cleanly through the audit command.
+    audit = _run_cli(
+        "audit", "--ballots", str(ballots_file), "--choices", "3", cwd=repo,
+    )
+    assert audit.returncode == 0, audit.stderr
+    assert json.loads(audit.stdout)["valid"] is True
