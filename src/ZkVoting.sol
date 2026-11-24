@@ -98,6 +98,14 @@ contract ZkVoting is Ownable {
     /// @notice Maximum number of choices in an election.
     uint256 public constant MAX_CHOICES = 16;
 
+    /// @notice Order of the alt_bn128 scalar field.
+    /// @dev Public inputs must be below this (see `Groth16Verifier`,
+    ///   which holds the same constant): the weighted ballot's fourth
+    ///   input is a hash reduced modulo this value for exactly that
+    ///   reason. Duplicated here because the verifier keeps it internal.
+    uint256 internal constant SCALAR_FIELD =
+        21888242871839275222246405745257275088548364400416034343698204186575808495617;
+
     /// @notice How ballots are counted in an election.
     /// @dev Single: one ballot votes for exactly one choice.
     ///   Approval: one ballot approves any subset of the choices,
@@ -144,6 +152,7 @@ contract ZkVoting is Ownable {
         uint256 votingEnd
     );
     event BallotCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 choice);
+    event WeightedBallotCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 choice, uint256 weight);
     event ElectionFinalized(uint256 indexed electionId, uint256 winningChoice, uint256 winningVotes);
     event ElectionCancelled(uint256 indexed electionId);
     event VotingWindowExtended(uint256 indexed electionId, uint256 newVotingEnd);
@@ -170,6 +179,7 @@ contract ZkVoting is Ownable {
     error WrongVotingMode(uint256 electionId);
     error InvalidApprovals(uint256 approvals);
     error InvalidRanking();
+    error ZeroWeight(uint256 electionId);
 
     constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
         if (address(verifier_) == address(0) || address(nullifierRegistry_) == address(0)) revert ZeroAddress();
@@ -427,6 +437,67 @@ contract ZkVoting is Ownable {
             ++election.totalVotes;
         }
         emit BallotCast(electionId, nullifier, packed);
+    }
+
+    /// @notice Cast a weighted ballot during the voting window.
+    /// @dev Only for weighted elections (`createWeightedElection`).
+    ///   The ballot counts at `weight`: the choice's tally grows by
+    ///   the weight, while `totalVotes` still counts the ballot once
+    ///   (and the quorum counts ballots, not weight). The choice and
+    ///   weight are bound together in the proof's fourth public input
+    ///   (`_bindChoiceWeight`), so the proof covers exactly the
+    ///   (choice, weight) pair being cast — a voter cannot reuse a
+    ///   proof made for one weight to cast another. A zero weight
+    ///   reverts: it would spend a nullifier while counting for
+    ///   nothing. Both events fire: `BallotCast` (the choice, for
+    ///   uniform indexing) and `WeightedBallotCast` (choice + weight,
+    ///   the record an auditor recomputes the weighted tally from).
+    function castWeightedVote(
+        uint256 electionId,
+        bytes32 nullifier,
+        uint256 choice,
+        uint256 weight,
+        uint256[2] calldata proofA,
+        uint256[2][2] calldata proofB,
+        uint256[2] calldata proofC
+    ) external {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (election.mode != VotingMode.Weighted) revert WrongVotingMode(electionId);
+        if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
+        if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
+        if (choice >= election.choices.length) revert InvalidChoice(choice);
+        if (weight == 0) revert ZeroWeight(electionId);
+        if (nullifier == bytes32(0)) revert ZeroNullifier();
+
+        uint256[] memory input = new uint256[](4);
+        input[0] = uint256(election.voterRoot);
+        input[1] = uint256(nullifier);
+        input[2] = electionId;
+        input[3] = _bindChoiceWeight(choice, weight);
+        if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
+
+        nullifierRegistry.spendNullifier(electionId, nullifier);
+        unchecked {
+            election.tallies[choice] += weight;
+            ++election.totalVotes;
+        }
+        emit BallotCast(electionId, nullifier, choice);
+        emit WeightedBallotCast(electionId, nullifier, choice, weight);
+    }
+
+    /// @notice Bind a (choice, weight) pair into one field element.
+    /// @dev The fourth public input of a weighted ballot's proof: the
+    ///   keccak256 hash of the pair, reduced modulo the alt_bn128
+    ///   scalar field so it is always a valid field element for
+    ///   `Groth16Verifier` (a raw keccak hash can exceed the field).
+    ///   The reduction does not weaken the binding: finding another
+    ///   pair with the same residue is as hard as finding a keccak
+    ///   preimage. The off-chain tool mirrors this exactly (see
+    ///   `tools/voter_tool.py: bind_choice_weight`).
+    function _bindChoiceWeight(uint256 choice, uint256 weight) internal pure returns (uint256) {
+        return uint256(keccak256(abi.encode(choice, weight))) % SCALAR_FIELD;
     }
 
     /// @notice Validate a ranking and pack it into one uint256.
