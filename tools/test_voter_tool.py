@@ -28,6 +28,7 @@ from voter_tool import (  # noqa: E402
     load_voter_set,
     merkle_proof,
     merkle_root,
+    pack_ranking,
     receipt_for_ballot,
     save_voter_set,
     simulate_election,
@@ -521,7 +522,7 @@ def test_audit_ballots_approval_flags_empty_and_out_of_range_masks():
     assert result["tallies"] == [0, 1, 0]
     assert result["total_votes"] == 1
     with pytest.raises(ValueError, match="mode must be"):
-        audit_ballots([{"nullifier": "0xaa", "choice": 1}], 2, mode="ranked")
+        audit_ballots([{"nullifier": "0xaa", "choice": 1}], 2, mode="bogus")
 
 
 def test_simulate_election_approval_mode_audits_and_counts_ballots():
@@ -594,3 +595,179 @@ def test_cli_simulate_election_approval_mode(tmp_path):
     )
     assert single.returncode == 1
     assert json.loads(single.stdout)["valid"] is False
+
+
+def test_pack_ranking_matches_contract_packing():
+    # [2,0,1] -> 2 | 0<<4 | 1<<8 = 258, the value ZkVoting emits in BallotCast.
+    assert pack_ranking([2, 0, 1]) == 258
+    assert pack_ranking([0, 1, 2]) == 0x210
+    assert pack_ranking([1, 0]) == 0x01
+    with pytest.raises(ValueError, match="permutation"):
+        pack_ranking([0, 0, 1])
+    with pytest.raises(ValueError, match="permutation"):
+        pack_ranking([0, 1, 3])
+    with pytest.raises(ValueError, match="2-16"):
+        pack_ranking([0])
+
+
+def test_audit_ballots_ranked_scores_borda():
+    result = audit_ballots(
+        [
+            {"nullifier": "0xaa", "choice": [2, 0, 1]},
+            {"nullifier": "0xbb", "choice": [0, 1, 2]},
+            {"nullifier": "0xcc", "choice": [1, 2, 0]},
+        ],
+        3,
+        mode="ranked",
+    )
+    # [2,0,1]: G2 R1 B0; [0,1,2]: R2 B1 G0; [1,2,0]: B2 G1 R0 — a 3-3-3 tie.
+    assert result == {
+        "tallies": [3, 3, 3],
+        "total_votes": 3,
+        "winning_choice": 0,
+        "duplicate_nullifiers": [],
+        "invalid_choices": [],
+        "valid": True,
+    }
+    # Each 3-choice ballot hands out 2 + 1 + 0 = 3 Borda points.
+    assert sum(result["tallies"]) == 3 * 3
+
+
+def test_audit_ballots_ranked_flags_bad_rankings():
+    result = audit_ballots(
+        [
+            {"nullifier": "0xaa", "choice": [0, 1]},
+            {"nullifier": "0xbb", "choice": [0, 0, 1]},
+            {"nullifier": "0xcc", "choice": [0, 1, 3]},
+            {"nullifier": "0xdd", "choice": [2, 0, 1]},
+        ],
+        3,
+        mode="ranked",
+    )
+    assert result["valid"] is False
+    assert result["invalid_choices"] == [[0, 1], [0, 0, 1], [0, 1, 3]]
+    assert result["tallies"] == [1, 0, 2]
+    assert result["total_votes"] == 1
+
+
+def test_simulate_election_ranked_mode_audits_and_counts_ballots():
+    result = simulate_election(10, 3, seed=7, election_id=1, turnout=0.8, mode="ranked")
+    assert result["mode"] == "ranked"
+    assert result["audit"]["valid"] is True
+    assert all(result["audit"]["checks"].values())
+    assert result["total_votes"] == 8
+    # Every ballot is a full ranking of the 3 choices.
+    assert all(sorted(b["choice"]) == [0, 1, 2] for b in result["ballots"])
+    # Tallies recompute as Borda scores; each ballot hands out 3 points.
+    recomputed = audit_ballots(result["ballots"], 3, mode="ranked")
+    assert recomputed["tallies"] == result["tallies"]
+    assert recomputed["total_votes"] == result["total_votes"]
+    assert sum(recomputed["tallies"]) == 8 * 3
+    # Receipts are computed from the packed ranking.
+    for index, receipt in result["receipts"].items():
+        ballot = result["ballots"][[b["nullifier"] for b in result["ballots"]].index(
+            "0x" + compute_nullifier(int(result["voters"][index]["nullifier_secret"], 16), 1).hex()
+        )]
+        assert receipt == "0x" + compute_receipt(
+            bytes.fromhex(ballot["nullifier"][2:]), pack_ranking(ballot["choice"]), 1
+        ).hex()
+
+
+def test_audit_results_ranked_mode_passes_and_wrong_mode_fails():
+    voters = generate_voter_set(5, seed=42)
+    ballots = [
+        {"nullifier": "0x" + compute_nullifier(int(voters[i]["nullifier_secret"], 16), 1).hex(), "choice": c}
+        for i, c in [(0, [2, 0, 1]), (1, [0, 1, 2]), (2, [1, 2, 0])]
+    ]
+    results = {
+        "election_id": 1,
+        "title": "Ranked fixture",
+        "choices": ["A", "B", "C"],
+        "voter_root": "0x" + merkle_root(voter_commitments(voters)).hex(),
+        "tallies": [3, 3, 3],
+        "total_votes": 3,
+        "winning_choice": 0,
+        "finalized": True,
+        "cancelled": False,
+    }
+    report = audit_results(results, ballots, voters, election_id=1, mode="ranked")
+    assert report["valid"] is True
+    # The same ballots audited as single-choice do not recompute:
+    # a ranking list is not a valid single choice.
+    wrong = audit_results(results, ballots, voters, election_id=1, mode="single")
+    assert wrong["valid"] is False
+    assert wrong["checks"]["no_invalid_choices"] is False
+
+
+def test_receipt_for_ballot_ranked_uses_packed_ranking():
+    ballot = {"nullifier": "0x" + NULLIFIERS_ELECTION_1[0].hex(), "choice": [2, 0, 1]}
+    expected = compute_receipt(NULLIFIERS_ELECTION_1[0], 258, 1)
+    assert receipt_for_ballot(ballot, 1, mode="ranked") == expected
+
+
+def test_cli_simulate_election_ranked_mode(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    voters_file = tmp_path / "sim-voters.json"
+    ballots_file = tmp_path / "sim-ballots.json"
+    run = _run_cli(
+        "simulate-election", "--voters", "10", "--choices", "3", "--seed", "7",
+        "--election-id", "1", "--turnout", "0.8", "--mode", "ranked",
+        "--voters-out", str(voters_file), "--ballots-out", str(ballots_file),
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["mode"] == "ranked"
+    assert summary["audit_valid"] is True
+    assert summary["ballots_cast"] == 8
+    assert summary["total_votes"] == 8
+    assert sum(summary["tallies"]) == 8 * 3
+    # The written ballots audit cleanly only in ranked mode.
+    ballots = json.loads(ballots_file.read_text(encoding="utf-8"))["ballots"]
+    ranked = _run_cli(
+        "audit", "--ballots", str(ballots_file), "--choices", "3", "--mode", "ranked", cwd=repo,
+    )
+    assert ranked.returncode == 0, ranked.stderr
+    assert json.loads(ranked.stdout)["valid"] is True
+    single = _run_cli(
+        "audit", "--ballots", str(ballots_file), "--choices", "3", cwd=repo,
+    )
+    assert single.returncode == 1
+    assert json.loads(single.stdout)["valid"] is False
+    # pack-ranking prints the same packed value the contract emits.
+    packed = _run_cli("pack-ranking", "--ranking", "2,0,1", cwd=repo)
+    assert packed.returncode == 0, packed.stderr
+    assert packed.stdout.strip() == "258"
+
+
+def test_cli_check_receipt_ranked_mode(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    voters_file = tmp_path / "sim-voters.json"
+    ballots_file = tmp_path / "sim-ballots.json"
+    run = _run_cli(
+        "simulate-election", "--voters", "5", "--choices", "3", "--seed", "7",
+        "--election-id", "1", "--turnout", "1.0", "--mode", "ranked",
+        "--voters-out", str(voters_file), "--ballots-out", str(ballots_file),
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    voters = json.loads(voters_file.read_text(encoding="utf-8"))
+    ballots = json.loads(ballots_file.read_text(encoding="utf-8"))["ballots"]
+    first = ballots[0]
+    receipt = "0x" + compute_receipt(
+        bytes.fromhex(first["nullifier"][2:]), pack_ranking(first["choice"]), 1
+    ).hex()
+    found = _run_cli(
+        "check-receipt", "--receipt", receipt, "--ballots", str(ballots_file),
+        "--election-id", "1", "--mode", "ranked", cwd=repo,
+    )
+    assert found.returncode == 0, found.stderr
+    assert found.stdout.strip() == "counted"
+    # The same receipt errors without --mode ranked: the list choice
+    # is a ranking, not a single choice, so no receipt can be computed.
+    missing = _run_cli(
+        "check-receipt", "--receipt", receipt, "--ballots", str(ballots_file),
+        "--election-id", "1", cwd=repo,
+    )
+    assert missing.returncode == 2
+    assert "ranked" in missing.stderr
