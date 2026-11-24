@@ -13,7 +13,7 @@ limitation is a real gap, not a roadmap promise.
 | The voter set is fixed per election | `voterRoot` is snapshotted at `createElection`; later registrations cannot change it. |
 | Results are final once finalized | `finalize` is one-way; tallies are immutable after it. |
 | A broken election can be stopped | `cancelElection` (owner-only, pre-finalize) blocks further ballots and finalization. |
-| Ballots are counted under the rules the election was created with | Each election pins its voting mode (`Single`, `Approval` or `Ranked`) at creation; the mode never changes, and `castVote` / `castApprovalVote` / `castRankedVote` each reject the other modes (`WrongVotingMode`). |
+| Ballots are counted under the rules the election was created with | Each election pins its voting mode (`Single`, `Approval`, `Ranked` or `Weighted`) at creation; the mode never changes, and `castVote` / `castApprovalVote` / `castRankedVote` / `castWeightedVote` each reject the other modes (`WrongVotingMode`). |
 
 ## Trust assumptions (read these first)
 
@@ -106,6 +106,19 @@ limitation is a real gap, not a roadmap promise.
   only 4 bits per rank position, so the proof's fourth public input
   cannot carry more than the 16-choice cap — the same cap
   `createElection` already enforces.
+- Weighted ballots: a zero weight → reverts (`ZeroWeight`); a weight
+  the voter was not registered with cannot verify in a real circuit,
+  because the proof binds (choice, weight) and the root binds
+  (commitment, weight) — but the binding is only as strong as the
+  circuit, which does not exist yet, so today the MockVerifier
+  accepts any weight and the authority's published (commitment,
+  weight) set is the only check; `castVote` / `castApprovalVote` /
+  `castRankedVote` on a weighted election and `castWeightedVote` on
+  any other mode → revert (`WrongVotingMode`); the fuzz pins the
+  mode per election (`invariant_votingModeMatchesGhost`) and checks
+  weighted tally arithmetic — tallies sum to the total weight cast,
+  no tally above it. A heavy voter can win the tally but cannot meet
+  a quorum alone: the quorum counts ballots, not weight, by design.
 - `setVerifier` to the zero address → reverts; a verifier swap is
   the only way to move from the placeholder key to a real one, and it
   is owner-only, so a compromised owner key can also swap in a

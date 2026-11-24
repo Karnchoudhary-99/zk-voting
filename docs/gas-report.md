@@ -9,7 +9,7 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 9,591 | 9,919 | 14,985 |
+| ZkVoting | 10,874 | 11,202 | 13,702 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
 | MockVerifier | 1,253 | 1,362 | 23,323 |
@@ -27,9 +27,9 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**3,837,750 gas** in one script run. (`ZkVoting` grew by 1,386 bytes
-of runtime with ranked voting; deployment is up
-~278k gas from the pre-ranked 3,559,865.)
+**4,095,033 gas** in one script run. (`ZkVoting` grew by 1,283 bytes
+of runtime with weighted voting; deployment is up
+~257k gas from the pre-weighted 3,837,750.)
 
 ## Happy-path calls
 
@@ -54,6 +54,10 @@ included), so treat them as upper bounds on the call itself:
 | Create ranked election | `test_createRankedElectionPinsMode` | 541,128 |
 | Cast a ranked ballot (MockVerifier) | `test_castRankedVoteScoresBordaPoints` | 531,122 |
 | Finalize ranked election (3 ballots) | `test_rankedFinalizeWinnerIsHighestBordaScore` | 659,762 |
+| Create weighted election | `test_createWeightedElectionPinsMode` | 541,129 |
+| Cast a weighted ballot (MockVerifier) | `test_castWeightedVoteTalliesByWeight` | 615,852 |
+| Weighted winner by weight, not ballots | `test_weightedWinnerIsHighestWeightNotMostBallots` | 1,038,310 |
+| Quorum counts ballots, not weight | `test_quorumCountsBallotsNotWeight` | 1,015,323 |
 | Register a voter | `test_registerMarksVoterRegistered` | 85,074 |
 | Spend a nullifier | `test_spendMarksNullifierSpent` | 62,891 |
 

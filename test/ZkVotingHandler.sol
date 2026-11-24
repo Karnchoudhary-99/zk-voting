@@ -75,6 +75,17 @@ contract ZkVotingHandler is Test {
     mapping(uint256 => bool) public ghostIsApproval;
     /// @notice electionId => true when the election is ranked mode.
     mapping(uint256 => bool) public ghostIsRanked;
+    /// @notice electionId => true when the election is weighted mode.
+    mapping(uint256 => bool) public ghostIsWeighted;
+    /// @notice electionId => leaves snapshotted at creation: the bare
+    ///   commitments, or the weighted leaves for weighted elections —
+    ///   the actual inputs the voter root was computed from.
+    mapping(uint256 => bytes32[]) public electionLeaves;
+    /// @notice commitment => weight in weighted elections (ghost copy,
+    ///   1-4 by pool index; see `weightOf`).
+    mapping(bytes32 => uint256) public ghostWeight;
+    /// @notice electionId => total weight cast so far (weighted only).
+    mapping(uint256 => uint256) public ghostTotalWeight;
     /// @notice electionId => minimum-turnout quorum (ghost copy, 0 = none).
     mapping(uint256 => uint256) public ghostQuorum;
 
@@ -125,6 +136,13 @@ contract ZkVotingHandler is Test {
         return Identity.computeNullifier(identityNullifierSecret(i), electionId);
     }
 
+    /// @notice Identity `i`'s weight in weighted elections (1-4).
+    /// @dev Fixed per pool identity, so the same identity always votes
+    ///   with the same weight — the weight bound into its leaf.
+    function weightOf(uint256 i) public pure returns (uint256) {
+        return 1 + (i % 4);
+    }
+
     /// @notice Number of currently registered voters (ghost list length).
     function registeredListLength() external view returns (uint256) {
         return registeredList.length;
@@ -133,6 +151,11 @@ contract ZkVotingHandler is Test {
     /// @notice Voter commitments snapshotted for an election (memory copy).
     function electionVoterList(uint256 electionId) external view returns (bytes32[] memory) {
         return electionVoters[electionId];
+    }
+
+    /// @notice Leaves snapshotted for an election (memory copy).
+    function electionLeafList(uint256 electionId) external view returns (bytes32[] memory) {
+        return electionLeaves[electionId];
     }
 
     /// @notice Nullifiers spent in an election, in spend order (memory copy).
@@ -148,6 +171,7 @@ contract ZkVotingHandler is Test {
         registry.register(commitment);
         registeredList.push(commitment);
         ghostRegistered[commitment] = true;
+        ghostWeight[commitment] = weightOf(i);
         unchecked {
             ++actionsTaken;
         }
@@ -168,6 +192,10 @@ contract ZkVotingHandler is Test {
         }
         registeredList.pop();
         delete ghostRegistered[commitment];
+        // The weight is NOT deleted: it is a property of the identity
+        // (weightOf), not of the registration, and an election created
+        // before the revoke still counts that identity's ballots at
+        // the weight bound into its leaf.
         unchecked {
             ++actionsTaken;
         }
@@ -182,7 +210,28 @@ contract ZkVotingHandler is Test {
         for (uint256 i = 0; i < choiceCount; ++i) {
             choices[i] = names[i];
         }
-        bytes32 root = Merkle.computeRoot(_registeredMemory());
+        // The elections split evenly across the four voting modes, so
+        // the fuzz exercises single, approval, ranked and weighted
+        // tally arithmetic (approval tallies can sum to more than the
+        // ballot count; ranked tallies are Borda scores that sum to
+        // totalVotes * n * (n - 1) / 2; weighted tallies are sums of
+        // the weights cast).
+        uint256 modeSeed = seed % 4;
+        bool approval = modeSeed == 1;
+        bool ranked = modeSeed == 2;
+        bool weighted = modeSeed == 3;
+        // A weighted election's root is over weighted leaves, not bare
+        // commitments: each leaf binds its commitment to its weight.
+        // The leaves are built from the same registered list, in the
+        // same order, so the snapshot invariant can recompute the root
+        // from `electionLeaves` for every mode.
+        bytes32[] memory leaves = new bytes32[](registeredList.length);
+        for (uint256 i = 0; i < registeredList.length; ++i) {
+            leaves[i] = weighted
+                ? Identity.computeWeightedLeaf(registeredList[i], ghostWeight[registeredList[i]])
+                : registeredList[i];
+        }
+        bytes32 root = Merkle.computeRoot(leaves);
         // A third of elections open 6 hours in the future, so the
         // fuzz also exercises pre-open actions (notably
         // setElectionVerifier, which the contract only allows before
@@ -194,16 +243,11 @@ contract ZkVotingHandler is Test {
         // default (address(0) at creation).
         bool useB = seed % 2 == 0;
         IVerifier pinned = useB ? IVerifier(address(verifierB)) : IVerifier(address(0));
-        // The elections split evenly across the three voting modes, so
-        // the fuzz exercises single, approval and ranked tally
-        // arithmetic (approval tallies can sum to more than the ballot
-        // count; ranked tallies are Borda scores that sum to
-        // totalVotes * n * (n - 1) / 2).
-        uint256 modeSeed = seed % 3;
-        bool approval = modeSeed == 1;
-        bool ranked = modeSeed == 2;
         uint256 electionId;
-        if (ranked) {
+        if (weighted) {
+            electionId =
+                voting.createWeightedElection("Fuzz Election", choices, root, pinned, start, start, end);
+        } else if (ranked) {
             electionId =
                 voting.createRankedElection("Fuzz Election", choices, root, pinned, start, start, end);
         } else if (approval) {
@@ -214,8 +258,10 @@ contract ZkVotingHandler is Test {
         }
         ghostIsApproval[electionId] = approval;
         ghostIsRanked[electionId] = ranked;
+        ghostIsWeighted[electionId] = weighted;
         for (uint256 i = 0; i < registeredList.length; ++i) {
             electionVoters[electionId].push(registeredList[i]);
+            electionLeaves[electionId].push(leaves[i]);
         }
         ghostChoiceCount[electionId] = choiceCount;
         electionVotingStart[electionId] = start;
@@ -234,15 +280,16 @@ contract ZkVotingHandler is Test {
     /// @dev No-op unless the election exists, is open, is not finalized,
     ///   the identity was in the election's voter snapshot, the
     ///   nullifier is unspent there, and the verifier is accepting.
-    ///   Single-choice elections only — approval and ranked elections
-    ///   take `castApprovalVote` / `castRankedVote` instead, so a ballot
-    ///   can never be counted under the wrong rules.
+    ///   Single-choice elections only — approval, ranked and weighted
+    ///   elections take `castApprovalVote` / `castRankedVote` /
+    ///   `castWeightedVote` instead, so a ballot can never be counted
+    ///   under the wrong rules.
     function castVote(uint256 electionSeed, uint256 identitySeed, uint256 choiceSeed) public {
         if (electionsCreated == 0) return;
         uint256 electionId = 1 + (electionSeed % electionsCreated);
         if (ghostFinalized[electionId]) return;
         if (ghostCancelled[electionId]) return;
-        if (ghostIsApproval[electionId] || ghostIsRanked[electionId]) return;
+        if (ghostIsApproval[electionId] || ghostIsRanked[electionId] || ghostIsWeighted[electionId]) return;
         if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
             return;
         }
@@ -347,6 +394,44 @@ contract ZkVotingHandler is Test {
             ghostTallies[electionId][ranking[c]] += choiceCount - 1 - c;
         }
         ghostTotalVotes[electionId] += 1;
+        ghostSpent[electionId][nullifier] = true;
+        ghostSpentCount[electionId] += 1;
+        electionSpentList[electionId].push(nullifier);
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Cast a weighted ballot for a pooled identity in an election.
+    /// @dev Same guards as `castVote`, plus the election must be a
+    ///   weighted election. The weight is the identity's registered
+    ///   weight (1-4 by pool index): the ballot counts at that weight,
+    ///   so the ghost tally grows by the weight while the ballot still
+    ///   counts once toward the total — and the ghost total weight
+    ///   tracks the sum the tallies must match.
+    function castWeightedVote(uint256 electionSeed, uint256 identitySeed, uint256 choiceSeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (electionSeed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (!ghostIsWeighted[electionId]) return;
+        if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
+            return;
+        }
+        bool accepting = ghostUsesVerifierB[electionId] ? verifierB.accept() : verifier.accept();
+        if (!accepting) return;
+        uint256 choiceCount = ghostChoiceCount[electionId];
+        uint256 choice = choiceSeed % choiceCount;
+        uint256 i = identitySeed % IDENTITY_COUNT;
+        bytes32 commitment = identityCommitment(i);
+        if (!_inSnapshot(electionId, commitment)) return;
+        bytes32 nullifier = identityNullifier(i, electionId);
+        if (ghostSpent[electionId][nullifier]) return;
+        uint256 weight = ghostWeight[commitment];
+        voting.castWeightedVote(electionId, nullifier, choice, weight, proofA, proofB, proofC);
+        ghostTallies[electionId][choice] += weight;
+        ghostTotalVotes[electionId] += 1;
+        ghostTotalWeight[electionId] += weight;
         ghostSpent[electionId][nullifier] = true;
         ghostSpentCount[electionId] += 1;
         electionSpentList[electionId].push(nullifier);

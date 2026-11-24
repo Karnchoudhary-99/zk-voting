@@ -18,11 +18,14 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 from voter_tool import (  # noqa: E402
+    SCALAR_FIELD,
     audit_ballots,
     audit_results,
+    bind_choice_weight,
     compute_commitment,
     compute_receipt,
     compute_nullifier,
+    compute_weighted_leaf,
     generate_voter_set,
     keccak256,
     load_voter_set,
@@ -34,6 +37,7 @@ from voter_tool import (  # noqa: E402
     simulate_election,
     verify_proof,
     voter_commitments,
+    voter_weighted_leaves,
 )
 
 # Fixed secrets from test/ZkVoting.t.sol's setUp.
@@ -124,6 +128,7 @@ def test_audit_ballots_clean_tally_and_tie_goes_to_earliest():
         "winning_choice": 0,
         "duplicate_nullifiers": [],
         "invalid_choices": [],
+        "invalid_weights": [],
         "valid": True,
     }
     tie = audit_ballots([{"nullifier": "0xaa", "choice": 0}, {"nullifier": "0xbb", "choice": 1}], 2)
@@ -501,6 +506,7 @@ def test_audit_ballots_approval_tallies_bits_and_counts_ballots():
         "winning_choice": 0,
         "duplicate_nullifiers": [],
         "invalid_choices": [],
+        "invalid_weights": [],
         "valid": True,
     }
     # Tallies sum to more than the ballot count in approval mode.
@@ -627,6 +633,7 @@ def test_audit_ballots_ranked_scores_borda():
         "winning_choice": 0,
         "duplicate_nullifiers": [],
         "invalid_choices": [],
+        "invalid_weights": [],
         "valid": True,
     }
     # Each 3-choice ballot hands out 2 + 1 + 0 = 3 Borda points.
@@ -771,3 +778,198 @@ def test_cli_check_receipt_ranked_mode(tmp_path):
     )
     assert missing.returncode == 2
     assert "ranked" in missing.stderr
+
+
+# ---------------------------------------------------------------------------
+# Weighted voting
+# ---------------------------------------------------------------------------
+
+# Pinned vectors from the on-chain values: the weighted leaf for the
+# first fixed identity at weight 3, and the bound (choice, weight)
+# inputs — the same values test/WeightedVoting.t.sol asserts on-chain.
+WEIGHTED_LEAF_1_W3 = bytes.fromhex("c17b516d6661df21ef9e0521f683be497e2abbcefaadd05915ae32aef316acbe")
+BOUND_0_W3 = 2577630772108221013586040361252492008018693695147191812427360132165073972990
+BOUND_1_W2 = 17856212038068422348937662473302114032147350344021172871924595963388108456668
+
+
+def test_weighted_leaf_matches_on_chain_value():
+    assert compute_weighted_leaf(COMMITMENTS[0], 3) == WEIGHTED_LEAF_1_W3
+    # The leaf differs from the bare commitment and from other weights.
+    assert compute_weighted_leaf(COMMITMENTS[0], 3) != COMMITMENTS[0]
+    assert compute_weighted_leaf(COMMITMENTS[0], 4) != WEIGHTED_LEAF_1_W3
+    assert compute_weighted_leaf(COMMITMENTS[1], 3) != WEIGHTED_LEAF_1_W3
+    with pytest.raises(ValueError, match="weight must be"):
+        compute_weighted_leaf(COMMITMENTS[0], 0)
+
+
+def test_bind_choice_weight_vectors_and_field_bound():
+    assert bind_choice_weight(0, 3) == BOUND_0_W3
+    assert bind_choice_weight(1, 2) == BOUND_1_W2
+    # The bound value is always a valid scalar-field element.
+    assert bind_choice_weight(0, 3) < SCALAR_FIELD
+    assert bind_choice_weight(1, 2) < SCALAR_FIELD
+    # Same choice, different weight binds a different input.
+    assert bind_choice_weight(0, 3) != bind_choice_weight(0, 2)
+    with pytest.raises(ValueError, match="weight must be"):
+        bind_choice_weight(0, 0)
+
+
+def test_generate_voter_set_weights():
+    voters = generate_voter_set(3, seed=42, weights=[3, 2, 1])
+    assert [v["weight"] for v in voters] == [3, 2, 1]
+    assert generate_voter_set(3, seed=42, weights=[3, 2, 1]) == voters
+    assert generate_voter_set(3, seed=42, weights="random") == generate_voter_set(3, seed=42, weights="random")
+    random_weights = [v["weight"] for v in generate_voter_set(5, seed=7, weights="random")]
+    assert all(1 <= w <= 5 for w in random_weights)
+    # Without weights the voters carry none, and weighted leaves refuse.
+    plain = generate_voter_set(2, seed=1)
+    assert all("weight" not in v for v in plain)
+    with pytest.raises(ValueError, match="no positive weight"):
+        voter_weighted_leaves(plain)
+    with pytest.raises(ValueError, match="need 3 weights"):
+        generate_voter_set(3, seed=42, weights=[1, 2])
+    with pytest.raises(ValueError, match="positive integers"):
+        generate_voter_set(2, seed=42, weights=[1, 0])
+    # Weights round-trip through the file format, and the leaves are
+    # built from each voter's own commitment + weight.
+    voters = generate_voter_set(3, seed=42, weights=[3, 2, 1])
+    leaves = voter_weighted_leaves(voters)
+    for voter, leaf in zip(voters, leaves):
+        assert leaf == compute_weighted_leaf(
+            bytes.fromhex(voter["commitment"][2:]), voter["weight"]
+        )
+    assert merkle_root(leaves) != merkle_root(voter_commitments(voters))
+
+
+def test_audit_ballots_weighted_sums_weights_and_counts_ballots():
+    ballots = [
+        {"nullifier": "0xaa", "choice": 0, "weight": 3},
+        {"nullifier": "0xbb", "choice": 1, "weight": 2},
+        {"nullifier": "0xcc", "choice": 0, "weight": 1},
+    ]
+    result = audit_ballots(ballots, 3, mode="weighted")
+    assert result["tallies"] == [4, 2, 0]
+    assert result["total_votes"] == 3
+    assert result["winning_choice"] == 0
+    assert result["valid"] is True
+    # Tallies sum to the total weight cast, not the ballot count.
+    assert sum(result["tallies"]) == 6
+
+
+def test_audit_ballots_weighted_flags_missing_and_zero_weights():
+    ballots = [
+        {"nullifier": "0xaa", "choice": 0, "weight": 3},
+        {"nullifier": "0xbb", "choice": 0},  # no weight
+        {"nullifier": "0xcc", "choice": 1, "weight": 0},  # zero weight
+        {"nullifier": "0xdd", "choice": 9, "weight": 2},  # bad choice
+    ]
+    result = audit_ballots(ballots, 3, mode="weighted")
+    assert result["tallies"] == [3, 0, 0]
+    assert result["total_votes"] == 1
+    assert result["invalid_weights"] == [None, 0]
+    assert result["invalid_choices"] == [9]
+    assert result["valid"] is False
+
+
+def test_simulate_election_weighted_mode_audits_and_counts_ballots():
+    result = simulate_election(10, 3, seed=7, election_id=1, turnout=0.8, mode="weighted")
+    assert result["mode"] == "weighted"
+    assert result["audit"]["valid"] is True
+    assert all(result["audit"]["checks"].values())
+    assert result["total_votes"] == 8
+    # Every ballot carries its voter's weight (1-5, seeded).
+    assert all(1 <= b["weight"] <= 5 for b in result["ballots"])
+    assert all("weight" in v for v in result["voters"])
+    # Tallies recompute as weighted sums; total counts ballots.
+    recomputed = audit_ballots(result["ballots"], 3, mode="weighted")
+    assert recomputed["tallies"] == result["tallies"]
+    assert recomputed["total_votes"] == result["total_votes"]
+    assert sum(recomputed["tallies"]) == sum(b["weight"] for b in result["ballots"])
+    # Receipts are computed from the bound (choice, weight) value.
+    for index, receipt in result["receipts"].items():
+        ballot = result["ballots"][[b["nullifier"] for b in result["ballots"]].index(
+            "0x" + compute_nullifier(int(result["voters"][index]["nullifier_secret"], 16), 1).hex()
+        )]
+        assert receipt == "0x" + compute_receipt(
+            bytes.fromhex(ballot["nullifier"][2:]),
+            bind_choice_weight(ballot["choice"], ballot["weight"]),
+            1,
+        ).hex()
+
+
+def test_audit_results_weighted_mode_passes_and_wrong_mode_fails():
+    voters = generate_voter_set(5, seed=42, weights=[3, 2, 1, 2, 1])
+    ballots = [
+        {
+            "nullifier": "0x" + compute_nullifier(int(voters[i]["nullifier_secret"], 16), 1).hex(),
+            "choice": c,
+            "weight": voters[i]["weight"],
+        }
+        for i, c in [(0, 0), (1, 1), (2, 0)]
+    ]
+    results = {
+        "election_id": 1,
+        "title": "Weighted fixture",
+        "choices": ["A", "B", "C"],
+        "voter_root": "0x" + merkle_root(voter_weighted_leaves(voters)).hex(),
+        "tallies": [4, 2, 0],
+        "total_votes": 3,
+        "winning_choice": 0,
+        "finalized": True,
+        "cancelled": False,
+    }
+    report = audit_results(results, ballots, voters, election_id=1, mode="weighted")
+    assert report["valid"] is True
+    # The same ballots audited as single-choice do not recompute:
+    # the weighted tallies are not one-vote-per-ballot sums.
+    wrong = audit_results(results, ballots, voters, election_id=1, mode="single")
+    assert wrong["valid"] is False
+    assert wrong["checks"]["tallies_match"] is False
+    assert wrong["checks"]["voter_root_matches"] is False
+
+
+def test_receipt_for_ballot_weighted_uses_bound_value():
+    ballot = {"nullifier": "0x" + NULLIFIERS_ELECTION_1[0].hex(), "choice": 0, "weight": 3}
+    expected = compute_receipt(NULLIFIERS_ELECTION_1[0], BOUND_0_W3, 1)
+    assert receipt_for_ballot(ballot, 1, mode="weighted") == expected
+    with pytest.raises(ValueError, match="needs a 'weight'"):
+        receipt_for_ballot({"nullifier": "0x" + NULLIFIERS_ELECTION_1[0].hex(), "choice": 0}, 1, mode="weighted")
+
+
+def test_cli_simulate_election_weighted_mode(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    voters_file = tmp_path / "sim-voters.json"
+    ballots_file = tmp_path / "sim-ballots.json"
+    run = _run_cli(
+        "simulate-election", "--voters", "10", "--choices", "3", "--seed", "7",
+        "--election-id", "1", "--turnout", "0.8", "--mode", "weighted",
+        "--voters-out", str(voters_file), "--ballots-out", str(ballots_file),
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["mode"] == "weighted"
+    assert summary["audit_valid"] is True
+    assert summary["ballots_cast"] == 8
+    assert summary["total_votes"] == 8
+    assert sum(summary["tallies"]) >= 8
+    # The written ballots audit cleanly only in weighted mode.
+    ballots = json.loads(ballots_file.read_text(encoding="utf-8"))["ballots"]
+    assert all("weight" in b for b in ballots)
+    weighted = _run_cli(
+        "audit", "--ballots", str(ballots_file), "--choices", "3", "--mode", "weighted", cwd=repo,
+    )
+    assert weighted.returncode == 0, weighted.stderr
+    assert json.loads(weighted.stdout)["valid"] is True
+    # Audited as single-choice the same ballots are "valid" (each choice
+    # is in range) but the tallies are wrong: one vote per ballot
+    # instead of one per unit of weight — the mode must match the
+    # election, or the audit answers a different question.
+    single = _run_cli(
+        "audit", "--ballots", str(ballots_file), "--choices", "3", cwd=repo,
+    )
+    assert single.returncode == 0, single.stderr
+    single_result = json.loads(single.stdout)
+    assert single_result["valid"] is True
+    assert sum(single_result["tallies"]) == 8
+    assert sum(single_result["tallies"]) != sum(summary["tallies"])

@@ -20,6 +20,8 @@ anywhere Python 3 runs; it is checked against on-chain values in
 Usage (from the repo root)::
 
     python3 tools/voter_tool.py gen-identities --count 5 --seed 42 --out tools/fixtures/voter-set.json
+    python3 tools/voter_tool.py gen-identities --count 5 --seed 42 --random-weights --out weighted-voters.json
+    python3 tools/voter_tool.py weighted-leaf --commitment 0x... --weight 3
     python3 tools/voter_tool.py root --voters tools/fixtures/voter-set.json
     python3 tools/voter_tool.py proof --voters tools/fixtures/voter-set.json --index 0
     python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
@@ -40,12 +42,15 @@ __all__ = [
     "keccak256",
     "compute_commitment",
     "compute_nullifier",
+    "compute_weighted_leaf",
+    "bind_choice_weight",
     "matches_commitment",
     "merkle_root",
     "merkle_proof",
     "verify_proof",
     "generate_identity",
     "generate_voter_set",
+    "voter_weighted_leaves",
     "save_voter_set",
     "load_voter_set",
     "audit_ballots",
@@ -54,6 +59,11 @@ __all__ = [
     "compute_receipt",
     "receipt_for_ballot",
 ]
+
+#: Order of the alt_bn128 scalar field (mirrors ``ZkVoting``'s internal
+#: constant): public inputs must be below this, so the weighted ballot's
+#: bound (choice, weight) input is a keccak hash reduced modulo this.
+SCALAR_FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617
 
 # ---------------------------------------------------------------------------
 # Keccak-256 (pure Python, FIPS 202 / original Keccak padding)
@@ -172,6 +182,35 @@ def matches_commitment(commitment: bytes, secret: int, nullifier_secret: int) ->
     return compute_commitment(secret, nullifier_secret) == commitment
 
 
+def compute_weighted_leaf(commitment: bytes, weight: int) -> bytes:
+    """Weighted leaf: ``keccak256(abi.encode(commitment, weight))``.
+
+    The leaf binds a commitment to its voting weight, so a weighted
+    election's voter root is a Merkle root over these leaves (see
+    ``src/Identity.sol: computeWeightedLeaf``). A voter can never
+    claim more weight than the leaf binds.
+    """
+    if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+        raise ValueError("weight must be a positive integer, got %r" % (weight,))
+    return keccak256(commitment + _u256(weight))
+
+
+def bind_choice_weight(choice: int, weight: int) -> int:
+    """Bind a (choice, weight) pair into one field element.
+
+    The fourth public input of a weighted ballot's proof: the
+    keccak256 hash of the pair, reduced modulo the alt_bn128 scalar
+    field so it is always a valid field element for the real Groth16
+    verifier (a raw keccak hash can exceed the field). Mirrors
+    ``ZkVoting._bindChoiceWeight`` exactly.
+    """
+    if not isinstance(choice, int) or isinstance(choice, bool) or choice < 0:
+        raise ValueError("choice must be a non-negative integer, got %r" % (choice,))
+    if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+        raise ValueError("weight must be a positive integer, got %r" % (weight,))
+    return int.from_bytes(keccak256(_u256(choice) + _u256(weight)), "big") % SCALAR_FIELD
+
+
 def compute_receipt(nullifier: bytes, choice: int, election_id: int) -> bytes:
     """Ballot receipt: ``keccak256(abi.encode(nullifier, choice, electionId))``.
 
@@ -191,11 +230,19 @@ def receipt_for_ballot(ballot: dict, election_id: int, mode: str = "single") -> 
 
     In ranked mode the ballot's ``choice`` is the ranking list, and the
     receipt is computed from its packed form — the value
-    ``BallotCast`` carries — so pass ``mode="ranked"`` for those.
+    ``BallotCast`` carries — so pass ``mode="ranked"`` for those. In
+    weighted mode the ballot also carries a ``"weight"``, and the
+    receipt is computed from the bound (choice, weight) value — the
+    value ``ZkVoting.castWeightedVote`` binds into the proof — so
+    pass ``mode="weighted"`` for those.
     """
     choice = ballot["choice"]
     if mode == "ranked":
         choice = pack_ranking(choice)
+    elif mode == "weighted":
+        if "weight" not in ballot:
+            raise ValueError("weighted ballot needs a 'weight' field")
+        choice = bind_choice_weight(choice, ballot["weight"])
     if not isinstance(choice, int) or isinstance(choice, bool):
         raise ValueError("ballot choice must be an integer (ranked ballots need --mode ranked)")
     return compute_receipt(bytes.fromhex(ballot["nullifier"][2:]), choice, election_id)
@@ -273,29 +320,62 @@ def verify_proof(root: bytes, leaf: bytes, proof: list[bytes]) -> bool:
 # for building the voter root, never something to publish or commit with
 # real secrets. Fixtures in tools/fixtures/ use a fixed seed and are for
 # tests and demos only.
+#
+# A weighted voter set adds a "weight" field per voter (a positive
+# integer): the weighted leaf is keccak256(commitment, weight), and the
+# voter root of a weighted election is built over those leaves
+# (see ``compute_weighted_leaf`` / ``voter_weighted_leaves``).
 
-def generate_identity(rng: random.Random) -> dict:
-    """Generate one voter identity (fresh random secrets + commitment)."""
+def generate_identity(rng: random.Random, weight: int | None = None) -> dict:
+    """Generate one voter identity (fresh random secrets + commitment).
+
+    With ``weight`` the voter also carries a voting weight for weighted
+    elections (recorded in the voter-set file as ``"weight"``).
+    """
     secret = rng.getrandbits(256)
     nullifier_secret = rng.getrandbits(256)
-    return {
+    identity = {
         "secret": "0x%064x" % secret,
         "nullifier_secret": "0x%064x" % nullifier_secret,
         "commitment": "0x" + compute_commitment(secret, nullifier_secret).hex(),
     }
+    if weight is not None:
+        if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+            raise ValueError("weight must be a positive integer, got %r" % (weight,))
+        identity["weight"] = weight
+    return identity
 
 
-def generate_voter_set(count: int, seed: int | None = None) -> list[dict]:
+def generate_voter_set(
+    count: int, seed: int | None = None, weights: list[int] | str | None = None
+) -> list[dict]:
     """Generate ``count`` voter identities.
 
     With a ``seed`` the set is reproducible (fixtures, demos); without
     one it uses system randomness. Duplicate commitments are impossible
     in practice (256-bit secrets) but are rejected defensively.
+
+    ``weights`` assigns voting weights for weighted elections: a list
+    of ``count`` positive integers (one per voter, in order), or
+    ``"random"`` to draw seeded weights 1-5 (reproducible when
+    ``seed`` is given). Without weights the voters carry none, and
+    ``voter_weighted_leaves`` refuses the set — a weighted election
+    needs weights for every voter.
     """
     if count < 1:
         raise ValueError("voter set needs at least one voter")
     rng = random.Random(seed) if seed is not None else random.SystemRandom()
-    voters = [generate_identity(rng) for _ in range(count)]
+    if weights == "random":
+        weights = [rng.randint(1, 5) for _ in range(count)]
+    elif weights is not None:
+        if len(weights) != count:
+            raise ValueError("need %d weights, got %d" % (count, len(weights)))
+        for weight in weights:
+            if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+                raise ValueError("weights must be positive integers, got %r" % (weight,))
+    voters = [
+        generate_identity(rng, None if weights is None else weights[i]) for i in range(count)
+    ]
     commitments = [v["commitment"] for v in voters]
     if len(set(commitments)) != len(commitments):
         raise ValueError("duplicate commitment generated; retry with another seed")
@@ -305,6 +385,22 @@ def generate_voter_set(count: int, seed: int | None = None) -> list[dict]:
 def voter_commitments(voters: list[dict]) -> list[bytes]:
     """Commitments of a voter set, in order, as raw 32-byte values."""
     return [bytes.fromhex(v["commitment"][2:]) for v in voters]
+
+
+def voter_weighted_leaves(voters: list[dict]) -> list[bytes]:
+    """Weighted leaves of a voter set, in order, as raw 32-byte values.
+
+    Every voter needs a ``"weight"`` field (a positive integer); a set
+    without weights raises — a weighted election's root is over
+    weighted leaves, and a bare commitment has no weight to bind.
+    """
+    leaves = []
+    for voter in voters:
+        weight = voter.get("weight")
+        if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+            raise ValueError("voter %s has no positive weight" % voter.get("commitment", "?"))
+        leaves.append(compute_weighted_leaf(bytes.fromhex(voter["commitment"][2:]), weight))
+    return leaves
 
 
 def save_voter_set(path: str, voters: list[dict]) -> None:
@@ -332,6 +428,9 @@ def load_voter_set(path: str) -> list[dict]:
             int(voter["nullifier_secret"], 16),
         ):
             raise ValueError("%s: commitment does not match its secrets" % path)
+        weight = voter.get("weight")
+        if weight is not None and (not isinstance(weight, int) or isinstance(weight, bool) or weight < 1):
+            raise ValueError("%s: voter weight must be a positive integer, got %r" % (path, weight))
     return voters
 
 
@@ -373,8 +472,8 @@ def audit_ballots(ballots: list[dict], choice_count: int, mode: str = "single") 
     happen on-chain: a nullifier appearing twice, and a choice outside
     the election's range. ``valid`` is False when either is found.
 
-    ``mode`` is ``"single"`` (default), ``"approval"`` or ``"ranked"``.
-    In approval mode each ballot's ``choice`` is a bitmask (bit ``i``
+    ``mode`` is ``"single"`` (default), ``"approval"``, ``"ranked"`` or
+    ``"weighted"``. In approval mode each ballot's ``choice`` is a bitmask (bit ``i``
     set approves choice ``i``): a ballot is invalid when the mask is
     empty or sets a bit above the choice count, and a valid ballot adds
     one approval to every set bit. In ranked mode each ballot's
@@ -382,20 +481,26 @@ def audit_ballots(ballots: list[dict], choice_count: int, mode: str = "single") 
     preferred first): a ballot is invalid when the ranking is short,
     repeats a choice, or names an out-of-range choice, and a valid
     ballot adds Borda points — ``choice_count - 1`` for the top rank,
-    down to 0 for the last. ``total_votes`` always counts valid
+    down to 0 for the last. In weighted mode each ballot carries a
+    ``"weight"`` alongside its ``choice``: a ballot is invalid when
+    the choice is out of range or the weight is missing or not a
+    positive integer, and a valid ballot adds its weight to its
+    choice's tally. ``total_votes`` always counts valid
     ballots — in single mode that is also the sum of the tallies, in
     approval mode the tallies can sum to more than ``total_votes``,
-    and in ranked mode they sum to
-    ``total_votes * choice_count * (choice_count - 1) / 2``.
+    in ranked mode they sum to
+    ``total_votes * choice_count * (choice_count - 1) / 2``, and in
+    weighted mode they sum to the total weight cast.
     """
     if choice_count < 1:
         raise ValueError("choice_count must be at least 1")
-    if mode not in ("single", "approval", "ranked"):
-        raise ValueError("mode must be 'single', 'approval' or 'ranked', got %r" % (mode,))
+    if mode not in ("single", "approval", "ranked", "weighted"):
+        raise ValueError("mode must be 'single', 'approval', 'ranked' or 'weighted', got %r" % (mode,))
     tallies = [0] * choice_count
     seen: set[str] = set()
     duplicates: list[str] = []
     invalid_choices: list = []
+    invalid_weights: list = []
     valid_ballots = 0
     for ballot in ballots:
         nullifier = ballot["nullifier"]
@@ -425,6 +530,17 @@ def audit_ballots(ballots: list[dict], choice_count: int, mode: str = "single") 
                 tallies[c] += choice_count - 1 - position
             valid_ballots += 1
             continue
+        if mode == "weighted":
+            weight = ballot.get("weight")
+            if not isinstance(choice, int) or isinstance(choice, bool) or not 0 <= choice < choice_count:
+                invalid_choices.append(choice)
+                continue
+            if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+                invalid_weights.append(weight)
+                continue
+            tallies[choice] += weight
+            valid_ballots += 1
+            continue
         if not isinstance(choice, int) or isinstance(choice, bool) or not 0 <= choice < choice_count:
             invalid_choices.append(choice)
             continue
@@ -437,7 +553,8 @@ def audit_ballots(ballots: list[dict], choice_count: int, mode: str = "single") 
         "winning_choice": winner,
         "duplicate_nullifiers": duplicates,
         "invalid_choices": invalid_choices,
-        "valid": not duplicates and not invalid_choices,
+        "invalid_weights": invalid_weights,
+        "valid": not duplicates and not invalid_choices and not invalid_weights,
     }
 
 
@@ -465,13 +582,18 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
       there were none, so exports written before quorums existed
       still pass.
 
-    ``mode`` is ``"single"`` (default), ``"approval"`` or ``"ranked"``
-    and must match the election's voting mode: in approval mode each
+    ``mode`` is ``"single"`` (default), ``"approval"``, ``"ranked"`` or
+    ``"weighted"`` and must match the election's voting mode: in approval mode each
     ballot's ``choice`` is the bitmask ``ZkVoting.castApprovalVote``
     stores in its ``BallotCast`` event, and the tallies recompute
     from the set bits (see ``audit_ballots``); in ranked mode each
     ballot's ``choice`` is the ranking list, and the tallies recompute
-    as Borda scores from the rank positions.
+    as Borda scores from the rank positions; in weighted mode each
+    ballot carries a ``"weight"`` (from the ``WeightedBallotCast``
+    event), the tallies recompute as weighted sums, and the exported
+    voter root must be the Merkle root of the voter set's *weighted*
+    leaves — a root over bare commitments fails the audit for a
+    weighted election, exactly as it should.
 
     ``valid`` is True only when every check passes. A failed audit does
     not say which side is wrong — the export, the ballot list, or the
@@ -481,7 +603,13 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
     choice_count = len(results["choices"])
     recomputed = audit_ballots(ballots, choice_count, mode=mode)
 
-    expected_root = merkle_root(voter_commitments(voters))
+    if mode == "weighted":
+        try:
+            expected_root = merkle_root(voter_weighted_leaves(voters))
+        except ValueError:
+            expected_root = None
+    else:
+        expected_root = merkle_root(voter_commitments(voters))
     try:
         exported_root = bytes.fromhex(results["voter_root"][2:])
     except (KeyError, ValueError, IndexError, AttributeError):
@@ -534,14 +662,19 @@ def simulate_election(
     verdict on the simulated result (8 checks, plus a quorum check
     when ``quorum`` is set).
 
-    ``mode`` is ``"single"`` (default), ``"approval"`` or ``"ranked"``:
-    in approval mode each ballot approves a random non-empty subset of
+    ``mode`` is ``"single"`` (default), ``"approval"``, ``"ranked"`` or
+    ``"weighted"``: in approval mode each ballot approves a random non-empty subset of
     the choices, carried as a bitmask in the ballot's ``choice`` field
     — the same shape ``ZkVoting.castApprovalVote`` emits in
     ``BallotCast``. In ranked mode each ballot ranks every choice in a
     random order, carried as a ranking list in the ballot's ``choice``
     field; the receipt is computed from the packed ranking, the same
-    value ``ZkVoting.castRankedVote`` emits in ``BallotCast``.
+    value ``ZkVoting.castRankedVote`` emits in ``BallotCast``. In
+    weighted mode each voter gets a seeded weight 1-5, the root is
+    built over the weighted leaves, and each ballot carries its
+    voter's weight in a ``"weight"`` field — the same shape
+    ``ZkVoting.castWeightedVote`` emits in ``WeightedBallotCast``;
+    the receipt is computed from the bound (choice, weight) value.
 
     The point is a dry run before a real election: the authority can
     generate a voter set, hand the root to ``ZkVoting.createElection``,
@@ -560,8 +693,12 @@ def simulate_election(
     if quorum < 0:
         raise ValueError("quorum must be at least 0, got %r" % (quorum,))
 
-    voters = generate_voter_set(voter_count, seed=seed)
-    root = merkle_root(voter_commitments(voters))
+    voters = generate_voter_set(voter_count, seed=seed, weights="random" if mode == "weighted" else None)
+    root = (
+        merkle_root(voter_weighted_leaves(voters))
+        if mode == "weighted"
+        else merkle_root(voter_commitments(voters))
+    )
 
     # A separate stream from identity generation, so the same seed
     # reproduces the same voters AND the same ballots.
@@ -582,8 +719,16 @@ def simulate_election(
         else:
             choice = rng.randrange(choice_count)
         nullifier = compute_nullifier(int(voter["nullifier_secret"], 16), election_id)
-        ballots.append({"nullifier": "0x" + nullifier.hex(), "choice": choice})
-        receipt_choice = pack_ranking(choice) if mode == "ranked" else choice
+        ballot: dict = {"nullifier": "0x" + nullifier.hex(), "choice": choice}
+        if mode == "weighted":
+            ballot["weight"] = voter["weight"]
+        ballots.append(ballot)
+        if mode == "ranked":
+            receipt_choice = pack_ranking(choice)
+        elif mode == "weighted":
+            receipt_choice = bind_choice_weight(choice, voter["weight"])
+        else:
+            receipt_choice = choice
         receipts[index] = "0x" + compute_receipt(nullifier, receipt_choice, election_id).hex()
 
     recomputed = audit_ballots(ballots, choice_count, mode=mode)
@@ -647,7 +792,15 @@ def main(argv: list[str] | None = None) -> int:
     gen = sub.add_parser("gen-identities", help="generate a voter set and save it as JSON")
     gen.add_argument("--count", type=int, required=True)
     gen.add_argument("--seed", type=int, default=None, help="reproducible set when given")
+    gen.add_argument("--weights", default=None,
+                     help="comma-separated weights, one per voter (weighted elections)")
+    gen.add_argument("--random-weights", action="store_true",
+                     help="draw seeded weights 1-5 per voter (weighted elections)")
     gen.add_argument("--out", required=True)
+
+    weighted_leaf = sub.add_parser("weighted-leaf", help="compute a weighted leaf for a commitment + weight")
+    weighted_leaf.add_argument("--commitment", required=True, help="0x hex identity commitment")
+    weighted_leaf.add_argument("--weight", type=int, required=True)
 
     commitment = sub.add_parser("commitment", help="compute an identity commitment")
     commitment.add_argument("--secret", required=True)
@@ -667,8 +820,8 @@ def main(argv: list[str] | None = None) -> int:
     audit = sub.add_parser("audit", help="recompute a tally from a ballot list and check it")
     audit.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     audit.add_argument("--choices", type=int, required=True)
-    audit.add_argument("--mode", choices=["single", "approval", "ranked"], default="single",
-                       help="voting mode: single (default), approval (choice is a bitmask), or ranked (choice is a ranking list)")
+    audit.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                       help="voting mode: single (default), approval (choice is a bitmask), ranked (choice is a ranking list), or weighted (ballot carries a weight)")
 
     audit_results_p = sub.add_parser(
         "audit-results",
@@ -678,7 +831,7 @@ def main(argv: list[str] | None = None) -> int:
     audit_results_p.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     audit_results_p.add_argument("--voters", required=True, help="voter-set JSON file")
     audit_results_p.add_argument("--election-id", type=int, required=True)
-    audit_results_p.add_argument("--mode", choices=["single", "approval", "ranked"], default="single",
+    audit_results_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
                                  help="voting mode of the exported election (default single)")
 
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
@@ -697,8 +850,8 @@ def main(argv: list[str] | None = None) -> int:
     check_receipt.add_argument("--receipt", required=True, help="0x hex receipt from the receipt command")
     check_receipt.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     check_receipt.add_argument("--election-id", type=int, required=True)
-    check_receipt.add_argument("--mode", choices=["single", "approval", "ranked"], default="single",
-                               help="voting mode of the ballot list (default single; ranked packs the ranking first)")
+    check_receipt.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                               help="voting mode of the ballot list (default single; ranked packs the ranking first, weighted binds choice+weight)")
 
     pack_ranking_p = sub.add_parser("pack-ranking", help="pack a ranking into the uint256 a ranked ballot carries")
     pack_ranking_p.add_argument("--ranking", required=True,
@@ -714,17 +867,26 @@ def main(argv: list[str] | None = None) -> int:
     simulate.add_argument("--election-id", type=int, default=1)
     simulate.add_argument("--turnout", type=float, default=1.0, help="fraction of voters who cast a ballot (0.0-1.0)")
     simulate.add_argument("--quorum", type=int, default=0, help="minimum turnout for the result to count (0 = none)")
-    simulate.add_argument("--mode", choices=["single", "approval", "ranked"], default="single",
-                          help="voting mode: single (default), approval (bitmask ballots), or ranked (ranking-list ballots)")
+    simulate.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                          help="voting mode: single (default), approval (bitmask ballots), ranked (ranking-list ballots), or weighted (weight per ballot)")
     simulate.add_argument("--voters-out", required=True, help="where to write the voter-set JSON")
     simulate.add_argument("--ballots-out", required=True, help="where to write the ballots JSON")
 
     args = parser.parse_args(argv)
     try:
         if args.command == "gen-identities":
-            voters = generate_voter_set(args.count, seed=args.seed)
+            if args.weights is not None and args.random_weights:
+                raise ValueError("pass --weights or --random-weights, not both")
+            weights: list[int] | str | None = None
+            if args.weights is not None:
+                weights = [int(part.strip()) for part in args.weights.split(",") if part.strip()]
+            elif args.random_weights:
+                weights = "random"
+            voters = generate_voter_set(args.count, seed=args.seed, weights=weights)
             save_voter_set(args.out, voters)
             print("wrote %d voters to %s" % (len(voters), args.out))
+        elif args.command == "weighted-leaf":
+            print(_hex(compute_weighted_leaf(_parse_hex(args.commitment), args.weight)))
         elif args.command == "commitment":
             print(_hex(compute_commitment(_parse_u256(args.secret), _parse_u256(args.nullifier_secret))))
         elif args.command == "nullifier":

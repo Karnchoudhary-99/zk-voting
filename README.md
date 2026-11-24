@@ -218,9 +218,17 @@ wrong rules. Both events fire for a weighted ballot: `BallotCast`
 tally from). One honest limit: weights are assigned by the
 authority at registration, so they are only as trustworthy as the
 published (commitment, weight) set — the authority must publish
-it, or nobody can audit the weights. The fuzz suite, the voter
-tool and the demo gain weighted support in the follow-up change
-(see the weighted fuzz + tooling PR).
+it, or nobody can audit the weights. The fuzz suite creates
+weighted elections for a quarter of its seeds and pins the
+weighted arithmetic (tallies sum to the weights cast, no tally
+above the total weight) plus the mode. The voter tool dry-runs
+weighted elections too: `simulate-election --mode weighted` draws
+seeded weights 1–5 per voter, and `audit` / `audit-results --mode
+weighted` recompute the weighted tallies from the ballots' weights
+(a receipt for a weighted ballot is computed from the bound
+(choice, weight) value — `check-receipt` takes `--mode weighted`
+for that). The demo runs a weighted election after the ranked one:
+Red wins with 4 weighted votes from 3 ballots.
 
 ## Off-chain voter tooling (done)
 
@@ -367,11 +375,12 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-141 Foundry tests green: identity scheme (8), voter registry (13),
+164 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (48),
-approval voting (15), ranked voting (16), off-chain tooling cross-check (3),
+approval voting (15), ranked voting (16), weighted voting (18),
+off-chain tooling cross-check (5),
 system invariants (13, stateful fuzz:
-256 runs x depth 100); plus 42 pytest tests for the Python tooling.
+256 runs x depth 100); plus 51 pytest tests for the Python tooling.
 
 ## License
 

@@ -34,6 +34,12 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      Green > Red, voter 2 ranks Green > Blue > Red, voter 3 ranks
 ///      Red > Blue > Green, and Blue wins with 4 Borda points from
 ///      3 ballots.
+///   9. a weighted election ("Best Mars Rover — weighted") runs the
+///      same three voters through `castWeightedVote` with weights
+///      3, 2 and 1: voter 1 (weight 3) votes Red, voter 2 (weight 2)
+///      votes Blue, voter 3 (weight 1) votes Red, and Red wins with
+///      4 weighted votes from 3 ballots — the heavy voter's single
+///      ballot outweighs the two lighter ones' split.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -41,6 +47,7 @@ contract Demo is Script {
     uint256 internal constant ELECTION_ID = 1;
     uint256 internal constant APPROVAL_ELECTION_ID = 2;
     uint256 internal constant RANKED_ELECTION_ID = 3;
+    uint256 internal constant WEIGHTED_ELECTION_ID = 4;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -136,6 +143,10 @@ contract Demo is Script {
         // Ranked election over the same voters: each ballot ranks all
         // three choices, and the tallies are Borda scores.
         _rankedDemo(voting, nullifiers, voterRoot);
+
+        // Weighted election over the same voters: each ballot counts
+        // at its weight, and the tallies are weighted sums.
+        _weightedDemo(voting, nullifiers);
 
         vm.stopBroadcast();
     }
@@ -237,5 +248,56 @@ contract Demo is Script {
         console.log("ranked total votes:    ", total);
         console.log("ranked winner:         ", winner);
         console.log("ranked finalized:      ", finalized);
+    }
+
+    /// @notice Weighted-election half of the demo, split out for the same
+    ///   stack reason as `_approvalDemo`: the same three voters vote
+    ///   with weights 3, 2 and 1. The voter root is over weighted
+    ///   leaves (keccak256 of commitment and weight), not the bare
+    ///   commitments. Voter 1 (weight 3) votes Red, voter 2 (weight 2)
+    ///   votes Blue, voter 3 (weight 1) votes Red: Red wins with 4
+    ///   weighted votes from 3 ballots, and the quorum still counts
+    ///   the 3 ballots, not the 6 units of weight.
+    function _weightedDemo(ZkVoting voting, NullifierRegistry nullifiers) internal {
+        bytes32[] memory leaves = new bytes32[](3);
+        leaves[0] = Identity.computeWeightedLeaf(Identity.computeCommitment(0xA11CE, 0xB001), 3);
+        leaves[1] = Identity.computeWeightedLeaf(Identity.computeCommitment(0xB0B5, 0xB002), 2);
+        leaves[2] = Identity.computeWeightedLeaf(Identity.computeCommitment(0xCAFE, 0xB003), 1);
+        bytes32 weightedRoot = Merkle.computeRoot(leaves);
+
+        string[] memory weightedChoices = new string[](2);
+        weightedChoices[0] = "Red Rover";
+        weightedChoices[1] = "Blue Rover";
+        uint256 weightedId = voting.createWeightedElection(
+            "Best Mars Rover - weighted",
+            weightedChoices,
+            weightedRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 hours
+        );
+        console.log("weighted election:     ", weightedId);
+        require(
+            voting.electionMode(weightedId) == ZkVoting.VotingMode.Weighted,
+            "demo: weighted election not weighted mode"
+        );
+
+        bytes32 weightedNullifier1 = Identity.computeNullifier(0xB001, WEIGHTED_ELECTION_ID);
+        voting.castWeightedVote(WEIGHTED_ELECTION_ID, weightedNullifier1, 0, 3, proofA, proofB, proofC);
+        bytes32 weightedNullifier2 = Identity.computeNullifier(0xB002, WEIGHTED_ELECTION_ID);
+        voting.castWeightedVote(WEIGHTED_ELECTION_ID, weightedNullifier2, 1, 2, proofA, proofB, proofC);
+        bytes32 weightedNullifier3 = Identity.computeNullifier(0xB003, WEIGHTED_ELECTION_ID);
+        voting.castWeightedVote(WEIGHTED_ELECTION_ID, weightedNullifier3, 0, 1, proofA, proofB, proofC);
+        console.log("weighted ballots:      ", nullifiers.spentCount(WEIGHTED_ELECTION_ID));
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(WEIGHTED_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(WEIGHTED_ELECTION_ID);
+        console.log("weighted tally Red:    ", tallies[0]);
+        console.log("weighted tally Blue:   ", tallies[1]);
+        console.log("weighted total votes:  ", total);
+        console.log("weighted winner:       ", winner);
+        console.log("weighted finalized:    ", finalized);
     }
 }

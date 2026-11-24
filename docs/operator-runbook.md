@@ -69,6 +69,23 @@ under the wrong rules. In a ranked election the winner is the choice
 with the highest Borda score (ties to the earliest-listed choice),
 and the quorum counts ballots, not points.
 
+For a weighted election — where each voter counts at their weight
+(a token balance, a stake, a share count) — call
+`createWeightedElection` with the same arguments instead, but build
+the voter root over weighted leaves: `Identity.computeWeightedLeaf`
+of each commitment and its weight (`python3 tools/voter_tool.py
+weighted-leaf --commitment 0x... --weight 3`, or generate the set
+with `gen-identities --random-weights`). A root over bare
+commitments has no weight for the proof to bind, and every weighted
+ballot would fail verification in a real circuit. The mode is fixed
+at creation and never changes: `castWeightedVote` only works on
+weighted elections, and the other three cast functions reject them.
+In a weighted election the winner is the choice with the highest
+weighted tally (ties to the earliest-listed choice), and the quorum
+counts ballots, not weight. Publish the (commitment, weight) pairs
+with the election: weights are assigned by you at registration, so
+they are only as trustworthy as that published set.
+
 If the election needs a minimum turnout, set it now with
 `setQuorum(electionId, quorum)` — owner-only, only before the
 voting window opens, `0` means no requirement. A quorum that is
@@ -104,6 +121,18 @@ short ranking, a duplicate, or an out-of-range choice reverts with
 input (4 bits per rank position, top rank lowest nibble — compute it
 with `python3 tools/voter_tool.py pack-ranking --ranking 2,0,1`), so
 the proof binds the ballot to the exact ranking.
+
+In a weighted election voters call `castWeightedVote(electionId,
+nullifier, choice, weight, proof...)` instead, where `weight` is
+the voter's registered weight for this election (the one bound
+into their leaf). The choice's tally grows by the weight while
+`totalVotes` counts the ballot once; a zero weight reverts with
+`ZeroWeight`. The choice and weight are bound together in the
+proof's fourth public input as keccak256(choice, weight) reduced
+modulo the alt_bn128 scalar field, so the proof covers exactly the
+(choice, weight) pair being cast. Both events fire: `BallotCast`
+(the choice) and `WeightedBallotCast` (choice + weight) — collect
+the weighted ballots from `WeightedBallotCast` for the audit.
 
 ## 5. During voting
 
@@ -155,7 +184,12 @@ ballots, not approvals, toward the total and the quorum). For a
 ranked election, pass `--mode ranked`: the ballot `choice` values
 are ranking lists, and the audit recomputes the tallies as Borda
 scores (and counts ballots, not points, toward the total and the
-quorum).
+quorum). For a weighted election, pass `--mode weighted`: the
+ballots carry a `weight` each (from `WeightedBallotCast`), the
+audit recomputes the tallies as weighted sums (and counts ballots,
+not weight, toward the total and the quorum), and the exported
+voter root must be the Merkle root of the weighted leaves — a root
+over bare commitments fails the audit, exactly as it should.
 
 ## Incidents
 

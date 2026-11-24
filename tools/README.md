@@ -65,6 +65,19 @@ python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode 
 python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
   --turnout 0.8 --mode ranked --voters-out sim-voters.json --ballots-out sim-ballots.json
 python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode ranked
+
+# 10. For a weighted election, generate the voter set with weights
+#     first (--random-weights draws seeded weights 1-5, or pass
+#     --weights 3,2,1), then add --mode weighted: the root is built
+#     over the weighted leaves, each ballot carries its voter's
+#     weight, the tallies are weighted sums, and `total_votes`
+#     counts ballots, not weight. A weighted ballot's receipt uses
+#     the bound (choice, weight) value — `check-receipt` takes
+#     --mode weighted.
+python3 tools/voter_tool.py gen-identities --count 10 --seed 7 --random-weights --out sim-voters.json
+python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
+  --turnout 0.8 --mode weighted --voters-out sim-voters.json --ballots-out sim-ballots.json
+python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode weighted
 ```
 
 ## Commands
@@ -77,12 +90,14 @@ python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode 
 | `root --voters FILE` | Merkle root of the file's commitments, in order. |
 | `proof --voters FILE --index I` | Membership proof for voter `I` (JSON: leaf + proof). |
 | `verify --root R --leaf L --proof P1,P2,...` | Check a proof; exits 1 when invalid. |
-| `audit --ballots FILE --choices N [--mode MODE]` | Recompute a tally; flags duplicate nullifiers and out-of-range choices; exits 1 when invalid. In approval mode (`--mode approval`) each ballot's `choice` is a bitmask and the tallies count one approval per set bit. In ranked mode (`--mode ranked`) each ballot's `choice` is a ranking list and the tallies are Borda scores. |
+| `audit --ballots FILE --choices N [--mode MODE]` | Recompute a tally; flags duplicate nullifiers and out-of-range choices; exits 1 when invalid. In approval mode (`--mode approval`) each ballot's `choice` is a bitmask and the tallies count one approval per set bit. In ranked mode (`--mode ranked`) each ballot's `choice` is a ranking list and the tallies are Borda scores. In weighted mode (`--mode weighted`) each ballot carries a `weight` and the tallies are weighted sums. |
+| `gen-identities --count N [--seed S] [--weights W1,W2,... \| --random-weights] --out FILE` | Generate a voter set; with `--random-weights` (seeded 1-5) or an explicit `--weights` list each voter also carries a `weight` for weighted elections. |
+| `weighted-leaf --commitment 0x... --weight W` | The weighted leaf for a commitment + weight: `keccak256(abi.encode(commitment, weight))` — the leaf a weighted election's root is built from. |
 | `audit-results --results FILE --ballots FILE --voters FILE --election-id N [--mode MODE]` | Audit an exported on-chain result against its ballots and voter set (9 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters, quorum); exits 1 on any failure. |
-| `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. For an approval ballot, `--choice` is the bitmask; for a ranked ballot, the packed ranking (see `pack-ranking`). |
+| `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. For an approval ballot, `--choice` is the bitmask; for a ranked ballot, the packed ranking (see `pack-ranking`); for a weighted ballot, the bound (choice, weight) value — use `check-receipt --mode weighted` instead of computing it by hand. |
 | `pack-ranking --ranking R1,R2,...` | Pack a ranking (most preferred first) into the uint256 a ranked ballot carries in its proof and `BallotCast` event, e.g. `2,0,1` → `258`. |
-| `check-receipt --receipt R --ballots FILE --election-id N [--mode MODE]` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. Pass `--mode ranked` for a ranked ballot list (receipts there use the packed ranking). |
-| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] [--mode MODE] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the audit verdict (9 checks when `--quorum` is set); exits 1 if the audit fails. In approval mode (`--mode approval`) each ballot approves a random non-empty subset of the choices, carried as a bitmask. In ranked mode (`--mode ranked`) each ballot ranks every choice in a random order, carried as a ranking list. |
+| `check-receipt --receipt R --ballots FILE --election-id N [--mode MODE]` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. Pass `--mode ranked` for a ranked ballot list (receipts there use the packed ranking) or `--mode weighted` for a weighted one (receipts there use the bound (choice, weight) value). |
+| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] [--mode MODE] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the audit verdict (9 checks when `--quorum` is set); exits 1 if the audit fails. In approval mode (`--mode approval`) each ballot approves a random non-empty subset of the choices, carried as a bitmask. In ranked mode (`--mode ranked`) each ballot ranks every choice in a random order, carried as a ranking list. In weighted mode (`--mode weighted`) each voter gets a seeded weight 1-5, the root is built over the weighted leaves, and each ballot carries its voter's weight. |
 
 ## Voter-set file format
 
