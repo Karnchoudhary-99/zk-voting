@@ -23,7 +23,7 @@ a counter.
 - [x] Approval voting (bitmask ballots, per-election mode, fuzz + tooling)
 - [x] Ranked-choice voting (Borda count, per-election mode, fuzz + tooling)
 - [x] Weighted voting (weight per voter, weighted tallies, fuzz + tooling)
-- [ ] Self-review checklist, then public
+- [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
 
