@@ -9,6 +9,7 @@ jobs:
           submodules: recursive
       - uses: foundry-rs/foundry-toolchain@v1
       - run: forge build
+      - run: forge fmt --check
       - run: forge test
       # Dry-run election creation from environment variables (the
       # operator flow: plan-election prints the same env values).
