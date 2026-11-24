@@ -20,6 +20,7 @@ a counter.
 - [x] Independent results audit (export script + 9-check audit vs ballots and voter set)
 - [x] Per-election verifier pinning (each election pins its verifier at creation; pre-open swap, frozen once voting opens)
 - [x] Quorum / minimum turnout (setQuorum, finalize gate, simulate --quorum)
+- [x] Approval voting (bitmask ballots, per-election mode, fuzz + tooling)
 - [ ] Self-review checklist, then public
 
 ## Design
@@ -113,13 +114,45 @@ ghost pin.
   while turnout is short, so the authority extends the window to
   collect more ballots — or cancels. The quorum is frozen once
   voting opens, like the pinned verifier; read it with `quorumOf`
-  and `quorumMet`. See `docs/operator-runbook.md` for the end-to-end authority flow
+  and `quorumMet`. An election may also be an approval election
+  (see below): each ballot approves a subset of the choices, and the
+  winner is the choice with the most approvals. See `docs/operator-runbook.md` for the end-to-end authority flow
   and `docs/threat-model.md` for what the system does and does not
   protect.
 - `Merkle` — root computation and membership proofs over the registered
   commitments (sorted-pair hashing, so proofs never state left/right).
   The root is built from commitments in registration order; the
   authority computes it off-chain and passes it to `createElection`.
+
+## Approval voting (done)
+
+Most elections are single-choice: one ballot votes for exactly one
+choice. An approval election (`createApprovalElection`, same
+arguments as `createElection`) lets each voter approve any subset of
+the choices: the ballot carries a bitmask (`approvals`, bit `i` set
+= choice `i` approved, at least one bit set, no bits above the
+choice count) via `castApprovalVote`, and the tally counts one
+approval per set bit — so `totalVotes` still counts ballots while
+the tallies can sum to more than `totalVotes`. The winner is the
+choice with the most approvals (ties go to the earliest-listed
+choice), and the quorum counts ballots, not approvals. The bitmask
+is the fourth public input of the proof, exactly where a single
+choice would be, so the proof binds the ballot to the approved set.
+
+The mode is fixed at creation and never changes: `castVote` only
+works on single-choice elections and `castApprovalVote` only on
+approval ones (`WrongVotingMode` otherwise), and an empty bitmask or
+a bit above the choice count reverts (`InvalidApprovals`). Read an
+election's mode with `electionMode` (it is not part of
+`getElection`'s tuple — the same 10-return stack limit as the
+verifier and the quorum). The fuzz suite creates approval elections
+for half its seeds and pins the mode with
+`invariant_approvalModeMatchesGhost`. The voter tool dry-runs
+approval elections too: `simulate-election --mode approval` draws
+random non-empty bitmasks, and `audit` / `audit-results --mode
+approval` recompute the tallies from the set bits. The demo
+(`script/Demo.s.sol`) runs an approval election after the
+single-choice one: Green wins with 2 approvals from 2 ballots.
 
 ## Off-chain voter tooling (done)
 
@@ -138,7 +171,11 @@ ghost pin.
   demos can run one without touching a chain. `simulate-election
   --quorum N` reports whether the simulated turnout clears the bar,
   and exits non-zero when it does not — the same verdict `finalize`
-  gives on-chain. See `tools/README.md`
+  gives on-chain. `simulate-election --mode approval` dry-runs an
+  approval election instead (random non-empty bitmask ballots), and
+  `audit` / `audit-results --mode approval` audit one — the ballot
+  `choice` values are bitmasks there, and the tallies recompute from
+  the set bits. See `tools/README.md`
   for the worked end-to-end example.
 - `script/ExportRoot.s.sol` — recompute any voter set's root with the
   on-chain Merkle library before creating the election, so a
@@ -192,7 +229,7 @@ commitment voted.
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 9 invariants, 256 runs x depth 100,
+  elections, ballots): 13 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -200,10 +237,14 @@ commitment voted.
   max tally, the registry enumerates exactly the ghost set in
   order, every voter root equals its creation snapshot, nullifiers
   stay scoped per election, cancelled elections never finalize and
-  their tallies stay frozen, and voting ends only move forward.
+  their tallies stay frozen, voting ends only move forward, the
+  pinned verifier and the quorum always match their ghosts — and,
+  for approval elections, the tallies sum to between totalVotes and
+  totalVotes * choices with no tally above totalVotes, and the
+  on-chain mode always matches the ghost mode.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 5,630 bytes runtime), full-system
-  deployment at 3,043,535 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 8,205 bytes runtime), full-system
+  deployment at 3,559,865 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
@@ -238,14 +279,22 @@ forge script script/Demo.s.sol
 # quorum met:             true
 # winning choice:         0
 # finalized:              true
+# approval election:      2
+# approval ballots:       2
+# approval tally Red:     1
+# approval tally Blue:    1
+# approval tally Green:   2
+# approval total votes:   2
+# approval winner:        2
+# approval finalized:     true
 ```
 
 ## Tests
 
-109 Foundry tests green: identity scheme (8), voter registry (13),
+125 Foundry tests green: identity scheme (8), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (48),
-off-chain tooling cross-check (3), system invariants (12, stateful fuzz:
-256 runs x depth 100); plus 29 pytest tests for the Python tooling.
+approval voting (15), off-chain tooling cross-check (3), system invariants (13, stateful fuzz:
+256 runs x depth 100); plus 34 pytest tests for the Python tooling.
 
 ## License
 

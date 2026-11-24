@@ -71,6 +71,8 @@ contract ZkVotingHandler is Test {
     mapping(uint256 => address) public ghostElectionVerifier;
     /// @notice electionId => true when the election pins verifierB.
     mapping(uint256 => bool) public ghostUsesVerifierB;
+    /// @notice electionId => true when the election is approval mode.
+    mapping(uint256 => bool) public ghostIsApproval;
     /// @notice electionId => minimum-turnout quorum (ghost copy, 0 = none).
     mapping(uint256 => uint256) public ghostQuorum;
 
@@ -190,7 +192,19 @@ contract ZkVotingHandler is Test {
         // default (address(0) at creation).
         bool useB = seed % 2 == 0;
         IVerifier pinned = useB ? IVerifier(address(verifierB)) : IVerifier(address(0));
-        uint256 electionId = voting.createElection("Fuzz Election", choices, root, pinned, start, start, end);
+        // Half the elections are approval elections, so the fuzz
+        // exercises both voting modes and their different tally
+        // arithmetic (approval tallies can sum to more than the
+        // ballot count).
+        bool approval = seed % 4 < 2;
+        uint256 electionId;
+        if (approval) {
+            electionId =
+                voting.createApprovalElection("Fuzz Election", choices, root, pinned, start, start, end);
+        } else {
+            electionId = voting.createElection("Fuzz Election", choices, root, pinned, start, start, end);
+        }
+        ghostIsApproval[electionId] = approval;
         for (uint256 i = 0; i < registeredList.length; ++i) {
             electionVoters[electionId].push(registeredList[i]);
         }
@@ -211,11 +225,15 @@ contract ZkVotingHandler is Test {
     /// @dev No-op unless the election exists, is open, is not finalized,
     ///   the identity was in the election's voter snapshot, the
     ///   nullifier is unspent there, and the verifier is accepting.
+    ///   Single-choice elections only — approval elections take
+    ///   `castApprovalVote` instead, so a ballot can never be counted
+    ///   under the wrong rules.
     function castVote(uint256 electionSeed, uint256 identitySeed, uint256 choiceSeed) public {
         if (electionsCreated == 0) return;
         uint256 electionId = 1 + (electionSeed % electionsCreated);
         if (ghostFinalized[electionId]) return;
         if (ghostCancelled[electionId]) return;
+        if (ghostIsApproval[electionId]) return;
         if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
             return;
         }
@@ -231,6 +249,47 @@ contract ZkVotingHandler is Test {
         if (ghostSpent[electionId][nullifier]) return;
         voting.castVote(electionId, nullifier, choice, proofA, proofB, proofC);
         ghostTallies[electionId][choice] += 1;
+        ghostTotalVotes[electionId] += 1;
+        ghostSpent[electionId][nullifier] = true;
+        ghostSpentCount[electionId] += 1;
+        electionSpentList[electionId].push(nullifier);
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Cast an approval ballot for a pooled identity in an election.
+    /// @dev Same guards as `castVote`, plus the election must be an
+    ///   approval election. The bitmask is derived from the seed: a
+    ///   non-empty subset of the choices (1 .. 2**choiceCount - 1), so
+    ///   the fuzz exercises single-approval, multi-approval and
+    ///   approve-all ballots. Each set bit adds one approval to the
+    ///   ghost tally of that choice; the ballot still counts once
+    ///   toward the total.
+    function castApprovalVote(uint256 electionSeed, uint256 identitySeed, uint256 approvalsSeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (electionSeed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (!ghostIsApproval[electionId]) return;
+        if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
+            return;
+        }
+        bool accepting = ghostUsesVerifierB[electionId] ? verifierB.accept() : verifier.accept();
+        if (!accepting) return;
+        uint256 choiceCount = ghostChoiceCount[electionId];
+        uint256 i = identitySeed % IDENTITY_COUNT;
+        bytes32 commitment = identityCommitment(i);
+        if (!_inSnapshot(electionId, commitment)) return;
+        bytes32 nullifier = identityNullifier(i, electionId);
+        if (ghostSpent[electionId][nullifier]) return;
+        uint256 approvals = 1 + (approvalsSeed % ((1 << choiceCount) - 1));
+        voting.castApprovalVote(electionId, nullifier, approvals, proofA, proofB, proofC);
+        for (uint256 c = 0; c < choiceCount; ++c) {
+            if ((approvals >> c) & 1 == 1) {
+                ghostTallies[electionId][c] += 1;
+            }
+        }
         ghostTotalVotes[electionId] += 1;
         ghostSpent[electionId][nullifier] = true;
         ghostSpentCount[electionId] += 1;

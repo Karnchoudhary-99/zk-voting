@@ -25,11 +25,16 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///   6. voter 2 votes for the other choice, the window closes, the
 ///      election is finalized (turnout 2 meets the quorum of 2), and
 ///      the tally is printed.
+///   7. an approval election ("Best Mars Rover — approval") runs the
+///      same three voters through `castApprovalVote`: voter 1 approves
+///      Red + Green, voter 2 approves Blue + Green, and Green wins
+///      with 2 approvals from 2 ballots.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
 contract Demo is Script {
     uint256 internal constant ELECTION_ID = 1;
+    uint256 internal constant APPROVAL_ELECTION_ID = 2;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -116,6 +121,54 @@ contract Demo is Script {
         console.log("winning choice:        ", winner);
         console.log("finalized:             ", finalized);
 
+        // Approval election over the same voters: each ballot approves
+        // a subset of the choices, carried as a bitmask (bit 0 = Red,
+        // bit 1 = Blue, bit 2 = Green). The same nullifier rules apply
+        // — one ballot per identity per election.
+        _approvalDemo(voting, nullifiers, voterRoot);
+
         vm.stopBroadcast();
+    }
+
+    /// @notice Approval-election half of the demo, split out so the
+    ///   stack stays shallow (run() already holds the first election's
+    ///   locals): voter 1 approves Red + Green, voter 2 approves Blue
+    ///   + Green, and Green wins with 2 approvals from 2 ballots.
+    function _approvalDemo(ZkVoting voting, NullifierRegistry nullifiers, bytes32 voterRoot) internal {
+        string[] memory approvalChoices = new string[](3);
+        approvalChoices[0] = "Red Rover";
+        approvalChoices[1] = "Blue Rover";
+        approvalChoices[2] = "Green Rover";
+        uint256 approvalId = voting.createApprovalElection(
+            "Best Mars Rover - approval",
+            approvalChoices,
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 hours
+        );
+        console.log("approval election:     ", approvalId);
+        require(
+            voting.electionMode(approvalId) == ZkVoting.VotingMode.Approval, "demo: approval election not approval mode"
+        );
+
+        // Voter 1 approves Red + Green (bits 0 and 2 = 5).
+        bytes32 approvalNullifier1 = Identity.computeNullifier(0xB001, APPROVAL_ELECTION_ID);
+        voting.castApprovalVote(APPROVAL_ELECTION_ID, approvalNullifier1, 5, proofA, proofB, proofC);
+        // Voter 2 approves Blue + Green (bits 1 and 2 = 6).
+        bytes32 approvalNullifier2 = Identity.computeNullifier(0xB002, APPROVAL_ELECTION_ID);
+        voting.castApprovalVote(APPROVAL_ELECTION_ID, approvalNullifier2, 6, proofA, proofB, proofC);
+        console.log("approval ballots:      ", nullifiers.spentCount(APPROVAL_ELECTION_ID));
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(APPROVAL_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(APPROVAL_ELECTION_ID);
+        console.log("approval tally Red:    ", tallies[0]);
+        console.log("approval tally Blue:   ", tallies[1]);
+        console.log("approval tally Green:  ", tallies[2]);
+        console.log("approval total votes:  ", total);
+        console.log("approval winner:       ", winner);
+        console.log("approval finalized:    ", finalized);
     }
 }

@@ -50,6 +50,16 @@ votingEnd`, end in the future). The voter set is snapshotted at this
 point: registrations after creation do not change the election's
 root. Note the returned election id.
 
+For an approval election — where each voter approves any subset of
+the choices instead of picking one — call
+`createApprovalElection` with the same arguments instead. The mode
+is fixed at creation and never changes: `castVote` only works on
+single-choice elections and `castApprovalVote` only on approval
+ones, so a ballot can never be counted under the wrong rules. In an
+approval election the winner is the choice with the most approvals
+(ties to the earliest-listed choice), and the quorum counts ballots,
+not approvals.
+
 If the election needs a minimum turnout, set it now with
 `setQuorum(electionId, quorum)` — owner-only, only before the
 voting window opens, `0` means no requirement. A quorum that is
@@ -68,6 +78,13 @@ proof...)`. The nullifier comes from
 this repo — see `docs/threat-model.md` on the placeholder verifier
 key). A second ballot from the same identity reuses the nullifier
 and reverts.
+
+In an approval election voters call `castApprovalVote(electionId,
+nullifier, approvals, proof...)` instead, where `approvals` is a
+bitmask: bit `i` set approves choice `i` (at least one bit set, no
+bits above the choice count — an empty mask or an out-of-range bit
+reverts with `InvalidApprovals`). The bitmask is the proof's fourth
+public input, so the proof binds the ballot to the approved set.
 
 ## 5. During voting
 
@@ -112,6 +129,10 @@ is wrong — the export, the ballot list, or the voter set — only that
 they disagree: stop, find the mismatch, and do not publish until it
 passes. The quick tally-only check (`audit --ballots ballots.json
 --choices <n>`) still works for a fast recompute without the export.
+For an approval election, pass `--mode approval` to both `audit`
+and `audit-results`: the ballot `choice` values are bitmasks, and
+the audit recomputes the tallies from the set bits (and counts
+ballots, not approvals, toward the total and the quorum).
 
 ## Incidents
 

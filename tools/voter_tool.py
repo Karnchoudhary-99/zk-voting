@@ -330,7 +330,7 @@ def load_voter_set(path: str) -> list[dict]:
 # Offline tally audit
 # ---------------------------------------------------------------------------
 
-def audit_ballots(ballots: list[dict], choice_count: int) -> dict:
+def audit_ballots(ballots: list[dict], choice_count: int, mode: str = "single") -> dict:
     """Recompute an election tally from a ballot list, off-chain.
 
     ``ballots`` is a list of ``{"nullifier": "0x...", "choice": int}``
@@ -339,27 +339,48 @@ def audit_ballots(ballots: list[dict], choice_count: int) -> dict:
     ``ZkVoting.finalize``), and flags the two things that must never
     happen on-chain: a nullifier appearing twice, and a choice outside
     the election's range. ``valid`` is False when either is found.
+
+    ``mode`` is ``"single"`` (default) or ``"approval"``. In approval
+    mode each ballot's ``choice`` is a bitmask (bit ``i`` set approves
+    choice ``i``): a ballot is invalid when the mask is empty or sets
+    a bit above the choice count, and a valid ballot adds one approval
+    to every set bit. ``total_votes`` always counts valid ballots —
+    in single mode that is also the sum of the tallies, in approval
+    mode the tallies can sum to more than ``total_votes``.
     """
     if choice_count < 1:
         raise ValueError("choice_count must be at least 1")
+    if mode not in ("single", "approval"):
+        raise ValueError("mode must be 'single' or 'approval', got %r" % (mode,))
     tallies = [0] * choice_count
     seen: set[str] = set()
     duplicates: list[str] = []
     invalid_choices: list[int] = []
+    valid_ballots = 0
     for ballot in ballots:
         nullifier = ballot["nullifier"]
         choice = ballot["choice"]
         if nullifier in seen and nullifier not in duplicates:
             duplicates.append(nullifier)
         seen.add(nullifier)
+        if mode == "approval":
+            if choice == 0 or choice >> choice_count != 0:
+                invalid_choices.append(choice)
+                continue
+            for c in range(choice_count):
+                if (choice >> c) & 1:
+                    tallies[c] += 1
+            valid_ballots += 1
+            continue
         if not 0 <= choice < choice_count:
             invalid_choices.append(choice)
             continue
         tallies[choice] += 1
+        valid_ballots += 1
     winner = max(range(choice_count), key=lambda c: (tallies[c], -c))
     return {
         "tallies": tallies,
-        "total_votes": sum(tallies),
+        "total_votes": valid_ballots,
         "winning_choice": winner,
         "duplicate_nullifiers": duplicates,
         "invalid_choices": invalid_choices,
@@ -367,7 +388,7 @@ def audit_ballots(ballots: list[dict], choice_count: int) -> dict:
     }
 
 
-def audit_results(results: dict, ballots: list[dict], voters: list[dict], election_id: int) -> dict:
+def audit_results(results: dict, ballots: list[dict], voters: list[dict], election_id: int, mode: str = "single") -> dict:
     """Audit an exported election result against its ballots and voter set.
 
     ``results`` is the JSON ``script/ExportResults.s.sol`` writes from
@@ -391,13 +412,19 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
       there were none, so exports written before quorums existed
       still pass.
 
+    ``mode`` is ``"single"`` (default) or ``"approval"`` and must match
+    the election's voting mode: in approval mode each ballot's
+    ``choice`` is the bitmask ``ZkVoting.castApprovalVote`` stores in
+    its ``BallotCast`` event, and the tallies recompute from the set
+    bits (see ``audit_ballots``).
+
     ``valid`` is True only when every check passes. A failed audit does
     not say which side is wrong — the export, the ballot list, or the
     voter set — only that they disagree, which is exactly what an
     independent auditor needs to know.
     """
     choice_count = len(results["choices"])
-    recomputed = audit_ballots(ballots, choice_count)
+    recomputed = audit_ballots(ballots, choice_count, mode=mode)
 
     expected_root = merkle_root(voter_commitments(voters))
     try:
@@ -438,6 +465,7 @@ def simulate_election(
     election_id: int = 1,
     turnout: float = 1.0,
     quorum: int = 0,
+    mode: str = "single",
 ) -> dict:
     """Simulate a whole election off-chain, end to end.
 
@@ -450,6 +478,11 @@ def simulate_election(
     receipt, the recomputed tally, and the full ``audit_results``
     verdict on the simulated result (8 checks, plus a quorum check
     when ``quorum`` is set).
+
+    ``mode`` is ``"single"`` (default) or ``"approval"``: in approval
+    mode each ballot approves a random non-empty subset of the choices,
+    carried as a bitmask in the ballot's ``choice`` field — the same
+    shape ``ZkVoting.castApprovalVote`` emits in ``BallotCast``.
 
     The point is a dry run before a real election: the authority can
     generate a voter set, hand the root to ``ZkVoting.createElection``,
@@ -482,12 +515,15 @@ def simulate_election(
     receipts: dict[int, str] = {}
     for index in order[:voting_count]:
         voter = voters[index]
-        choice = rng.randrange(choice_count)
+        if mode == "approval":
+            choice = rng.randrange(1, 1 << choice_count)
+        else:
+            choice = rng.randrange(choice_count)
         nullifier = compute_nullifier(int(voter["nullifier_secret"], 16), election_id)
         ballots.append({"nullifier": "0x" + nullifier.hex(), "choice": choice})
         receipts[index] = "0x" + compute_receipt(nullifier, choice, election_id).hex()
 
-    recomputed = audit_ballots(ballots, choice_count)
+    recomputed = audit_ballots(ballots, choice_count, mode=mode)
     results = {
         "election_id": election_id,
         "title": "Simulated election",
@@ -500,9 +536,10 @@ def simulate_election(
         "finalized": True,
         "cancelled": False,
     }
-    audit = audit_results(results, ballots, voters, election_id)
+    audit = audit_results(results, ballots, voters, election_id, mode=mode)
     return {
         "election_id": election_id,
+        "mode": mode,
         "voters": voters,
         "voter_root": "0x" + root.hex(),
         "ballots": ballots,
@@ -567,6 +604,8 @@ def main(argv: list[str] | None = None) -> int:
     audit = sub.add_parser("audit", help="recompute a tally from a ballot list and check it")
     audit.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     audit.add_argument("--choices", type=int, required=True)
+    audit.add_argument("--mode", choices=["single", "approval"], default="single",
+                       help="voting mode: single (default) or approval (choice is a bitmask)")
 
     audit_results_p = sub.add_parser(
         "audit-results",
@@ -576,6 +615,8 @@ def main(argv: list[str] | None = None) -> int:
     audit_results_p.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     audit_results_p.add_argument("--voters", required=True, help="voter-set JSON file")
     audit_results_p.add_argument("--election-id", type=int, required=True)
+    audit_results_p.add_argument("--mode", choices=["single", "approval"], default="single",
+                                 help="voting mode of the exported election (default single)")
 
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
@@ -604,6 +645,8 @@ def main(argv: list[str] | None = None) -> int:
     simulate.add_argument("--election-id", type=int, default=1)
     simulate.add_argument("--turnout", type=float, default=1.0, help="fraction of voters who cast a ballot (0.0-1.0)")
     simulate.add_argument("--quorum", type=int, default=0, help="minimum turnout for the result to count (0 = none)")
+    simulate.add_argument("--mode", choices=["single", "approval"], default="single",
+                          help="voting mode: single (default) or approval (bitmask ballots)")
     simulate.add_argument("--voters-out", required=True, help="where to write the voter-set JSON")
     simulate.add_argument("--ballots-out", required=True, help="where to write the ballots JSON")
 
@@ -627,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "audit":
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]
-            result = audit_ballots(ballot_list, args.choices)
+            result = audit_ballots(ballot_list, args.choices, mode=args.mode)
             print(json.dumps(result, indent=2))
             return 0 if result["valid"] else 1
         elif args.command == "audit-results":
@@ -636,7 +679,7 @@ def main(argv: list[str] | None = None) -> int:
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]
             voters = load_voter_set(args.voters)
-            result = audit_results(results, ballot_list, voters, args.election_id)
+            result = audit_results(results, ballot_list, voters, args.election_id, mode=args.mode)
             print(json.dumps(result, indent=2))
             return 0 if result["valid"] else 1
         elif args.command == "verify":
@@ -658,6 +701,7 @@ def main(argv: list[str] | None = None) -> int:
             result = simulate_election(
                 args.voters, args.choices, seed=args.seed,
                 election_id=args.election_id, turnout=args.turnout, quorum=args.quorum,
+                mode=args.mode,
             )
             save_voter_set(args.voters_out, result["voters"])
             with open(args.ballots_out, "w", encoding="utf-8") as handle:
@@ -665,6 +709,7 @@ def main(argv: list[str] | None = None) -> int:
                 handle.write("\n")
             print(json.dumps({
                 "election_id": result["election_id"],
+                "mode": result["mode"],
                 "voter_root": result["voter_root"],
                 "voters": len(result["voters"]),
                 "ballots_cast": len(result["ballots"]),

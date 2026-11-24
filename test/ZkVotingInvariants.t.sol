@@ -12,8 +12,11 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///   fails the run — the handler only issues guarded calls.
 ///
 ///   What the invariants pin down:
-///   - tally arithmetic: tallies sum to totalVotes, and totalVotes
-///     equals both the spent-nullifier count and the ghost ballot count;
+///   - tally arithmetic: in single-choice elections the tallies sum to
+///     totalVotes; in approval elections they sum to between
+///     totalVotes and totalVotes * choiceCount, with no single tally
+///     above totalVotes — and totalVotes always equals both the
+///     spent-nullifier count and the ghost ballot count;
 ///   - finalization is one-way: finalized tallies never change;
 ///   - the winner is always the first choice with the highest tally;
 ///   - the voter registry enumerates exactly the ghost set, in order;
@@ -29,6 +32,9 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///   - quorums: each election's on-chain quorum always matches the
 ///     ghost quorum, and a finalized election always met its quorum
 ///     (finalize reverts while turnout is short).
+///   - voting modes: each election's on-chain mode always matches the
+///     ghost mode — the mode is fixed at creation and never changes,
+///     so a ballot can never be counted under the wrong rules.
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -38,6 +44,10 @@ contract ZkVotingInvariantsTest is Test {
     }
 
     /// @notice Tallies, totals and nullifier counts agree, per election.
+    /// @dev Single-choice elections sum exactly to totalVotes (one
+    ///   vote per ballot). Approval elections sum to between totalVotes
+    ///   and totalVotes * choiceCount, and no single tally can exceed
+    ///   totalVotes — one ballot approves each choice at most once.
     function invariant_talliesMatchNullifiers() public view {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
@@ -45,9 +55,15 @@ contract ZkVotingInvariantsTest is Test {
             uint256 sum;
             for (uint256 c = 0; c < tallies.length; ++c) {
                 assertEq(tallies[c], handler.ghostTallies(id, c), "tally != ghost tally");
+                assertLe(tallies[c], total, "tally above totalVotes");
                 sum += tallies[c];
             }
-            assertEq(sum, total, "tallies do not sum to totalVotes");
+            if (handler.ghostIsApproval(id)) {
+                assertGe(sum, total, "approval tallies below totalVotes");
+                assertLe(sum, total * tallies.length, "approval tallies above totalVotes * choices");
+            } else {
+                assertEq(sum, total, "tallies do not sum to totalVotes");
+            }
             assertEq(total, handler.ghostTotalVotes(id), "totalVotes != ghost total");
             assertEq(total, handler.nullifiers().spentCount(id), "totalVotes != spent nullifiers");
             assertEq(total, handler.ghostSpentCount(id), "totalVotes != ghost spent count");
@@ -169,6 +185,20 @@ contract ZkVotingInvariantsTest is Test {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
             assertEq(handler.voting().quorumOf(id), handler.ghostQuorum(id), "on-chain quorum != ghost quorum");
+        }
+    }
+
+    /// @notice Every election's on-chain mode matches the ghost mode.
+    /// @dev The mode is fixed at creation and the contract exposes no
+    ///   way to change it, so any drift means a ballot was counted
+    ///   under the wrong rules.
+    function invariant_approvalModeMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            uint256 expected = handler.ghostIsApproval(id) ? 1 : 0;
+            assertEq(
+                uint256(handler.voting().electionMode(id)), expected, "on-chain mode != ghost mode"
+            );
         }
     }
 
