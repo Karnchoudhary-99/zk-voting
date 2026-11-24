@@ -32,6 +32,7 @@ from voter_tool import (  # noqa: E402
     merkle_proof,
     merkle_root,
     pack_ranking,
+    plan_election,
     receipt_for_ballot,
     save_voter_set,
     simulate_election,
@@ -973,3 +974,101 @@ def test_cli_simulate_election_weighted_mode(tmp_path):
     assert single_result["valid"] is True
     assert sum(single_result["tallies"]) == 8
     assert sum(single_result["tallies"]) != sum(summary["tallies"])
+
+
+# ---------------------------------------------------------------------------
+# Election planning
+# ---------------------------------------------------------------------------
+
+FIXED_NOW = 1_700_000_000
+
+
+def test_plan_election_single_root_matches_fixture():
+    voters = generate_voter_set(5, seed=42)
+    plan = plan_election(
+        voters, "Best Mars Rover", ["Red Rover", "Blue Rover"],
+        start=FIXED_NOW + 3600, end=FIXED_NOW + 90000, now=FIXED_NOW,
+    )
+    assert plan["mode"] == "single"
+    assert plan["voter_root"] == "0x" + merkle_root(voter_commitments(voters)).hex()
+    assert plan["voters"] == 5
+    assert plan["voting_start"] == FIXED_NOW + 3600
+    assert plan["voting_end"] == FIXED_NOW + 90000
+    assert plan["registration_deadline"] == FIXED_NOW + 3600
+    assert plan["verifier"] is None
+    assert "forge script script/CreateElection.s.sol" in plan["forge_command"]
+    assert "VOTER_ROOT='0x" in plan["forge_command"]
+    assert "TITLE='Best Mars Rover'" in plan["forge_command"]
+
+
+def test_plan_election_weighted_root_uses_weighted_leaves():
+    voters = generate_voter_set(5, seed=42, weights=[3, 2, 1, 2, 1])
+    plan = plan_election(
+        voters, "Best Mars Rover", ["Red Rover", "Blue Rover"], mode="weighted",
+        start=FIXED_NOW + 3600, end=FIXED_NOW + 90000, now=FIXED_NOW,
+    )
+    assert plan["mode"] == "weighted"
+    assert plan["voter_root"] == "0x" + merkle_root(voter_weighted_leaves(voters)).hex()
+    assert plan["voter_root"] != "0x" + merkle_root(voter_commitments(voters)).hex()
+    assert "MODE='weighted'" in plan["forge_command"]
+
+
+def test_plan_election_relative_times_and_deadline():
+    voters = generate_voter_set(3, seed=1)
+    plan = plan_election(
+        voters, "T", ["A", "B"], start="+1h", end="+25h",
+        registration_deadline="+30m", now=FIXED_NOW,
+    )
+    assert plan["voting_start"] == FIXED_NOW + 3600
+    assert plan["voting_end"] == FIXED_NOW + 90000
+    assert plan["registration_deadline"] == FIXED_NOW + 1800
+
+
+def test_plan_election_rejects_bad_inputs():
+    voters = generate_voter_set(3, seed=1)
+    with pytest.raises(ValueError, match="mode must be"):
+        plan_election(voters, "T", ["A", "B"], mode="bogus", now=FIXED_NOW)
+    with pytest.raises(ValueError, match="2-16 choices"):
+        plan_election(voters, "T", ["A"], now=FIXED_NOW)
+    with pytest.raises(ValueError, match="non-empty"):
+        plan_election(voters, "T", ["A", " "], now=FIXED_NOW)
+    with pytest.raises(ValueError, match="must not be empty"):
+        plan_election(voters, " ", ["A", "B"], now=FIXED_NOW)
+    with pytest.raises(ValueError, match="after the voting start"):
+        plan_election(
+            voters, "T", ["A", "B"], start="+1h", end="+25h",
+            registration_deadline="+2h", now=FIXED_NOW,
+        )
+    with pytest.raises(ValueError, match="must be before voting end"):
+        plan_election(voters, "T", ["A", "B"], start="+25h", end="+1h", now=FIXED_NOW)
+    with pytest.raises(ValueError, match="in the past"):
+        plan_election(
+            voters, "T", ["A", "B"], start=FIXED_NOW - 7200, end=FIXED_NOW - 3600, now=FIXED_NOW,
+        )
+    with pytest.raises(ValueError, match="unix timestamp or"):
+        plan_election(voters, "T", ["A", "B"], start="-1h", end="+1h", now=FIXED_NOW)
+    with pytest.raises(ValueError, match="0x address"):
+        plan_election(voters, "T", ["A", "B"], verifier="not-an-address", now=FIXED_NOW)
+    # A weighted plan over a weightless set raises instead of building
+    # a root over bare commitments.
+    with pytest.raises(ValueError, match="no positive weight"):
+        plan_election(voters, "T", ["A", "B"], mode="weighted", now=FIXED_NOW)
+
+
+def test_cli_plan_election_writes_plan_and_forge_command(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    voters_file = tmp_path / "voters.json"
+    voters = generate_voter_set(5, seed=42)
+    save_voter_set(str(voters_file), voters)
+    run = _run_cli(
+        "plan-election", "--voters", str(voters_file), "--title", "Best Mars Rover",
+        "--choices", "Red Rover,Blue Rover", "--start", "+1h", "--end", "+25h",
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    plan = json.loads(run.stdout)
+    assert plan["title"] == "Best Mars Rover"
+    assert plan["choices"] == ["Red Rover", "Blue Rover"]
+    assert plan["voter_root"] == "0x" + merkle_root(voter_commitments(voters)).hex()
+    assert plan["voting_end"] > plan["voting_start"]
+    assert "forge script script/CreateElection.s.sol" in plan["forge_command"]

@@ -50,6 +50,30 @@ votingEnd`, end in the future). The voter set is snapshotted at this
 point: registrations after creation do not change the election's
 root. Note the returned election id.
 
+From the command line, plan the election first and run the script
+it prints — the plan is the review step, the script is the action:
+
+```sh
+python3 tools/voter_tool.py plan-election --voters voters.json \
+  --title "Best Mars Rover" --choices "Red Rover,Blue Rover" \
+  --start +1h --end +25h
+# -> prints the plan JSON, including the forge_command
+TITLE='Best Mars Rover' CHOICES='Red Rover,Blue Rover' \
+  VOTER_ROOT='0x...' MODE='single' \
+  REGISTRATION_DEADLINE='...' VOTING_START='...' VOTING_END='...' \
+  forge script script/CreateElection.s.sol
+```
+
+`plan-election` computes the root (weighted leaves for
+`--mode weighted`), validates the window, and prints the exact
+command; `CreateElection.s.sol` creates the election on the
+deployed contract when `ZKVOTING` is set, or deploys a fresh
+system (MockVerifier) when it is not — so the same command
+dry-runs in simulation before you add `--broadcast` and a funded
+`--private-key` for a live network. Check the printed election
+id and mode before announcing the election: `getElection(id)`
+shows the stored root, window and choices.
+
 For an approval election — where each voter approves any subset of
 the choices instead of picking one — call
 `createApprovalElection` with the same arguments instead. The mode
