@@ -34,7 +34,10 @@ interface IVerifier {
     /// @dev Declared without `view` so test doubles may record the calls
     ///   they receive; real verifiers (Groth16Verifier) implement it as
     ///   `view`.
-    function verifyProof(uint256[2] calldata a, uint256[2][2] calldata b, uint256[2] calldata c, uint256[] calldata input)
-        external
-        returns (bool valid);
+    function verifyProof(
+        uint256[2] calldata a,
+        uint256[2][2] calldata b,
+        uint256[2] calldata c,
+        uint256[] calldata input
+    ) external returns (bool valid);
 }

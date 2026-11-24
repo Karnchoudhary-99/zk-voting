@@ -245,14 +245,11 @@ contract ZkVotingHandler is Test {
         IVerifier pinned = useB ? IVerifier(address(verifierB)) : IVerifier(address(0));
         uint256 electionId;
         if (weighted) {
-            electionId =
-                voting.createWeightedElection("Fuzz Election", choices, root, pinned, start, start, end);
+            electionId = voting.createWeightedElection("Fuzz Election", choices, root, pinned, start, start, end);
         } else if (ranked) {
-            electionId =
-                voting.createRankedElection("Fuzz Election", choices, root, pinned, start, start, end);
+            electionId = voting.createRankedElection("Fuzz Election", choices, root, pinned, start, start, end);
         } else if (approval) {
-            electionId =
-                voting.createApprovalElection("Fuzz Election", choices, root, pinned, start, start, end);
+            electionId = voting.createApprovalElection("Fuzz Election", choices, root, pinned, start, start, end);
         } else {
             electionId = voting.createElection("Fuzz Election", choices, root, pinned, start, start, end);
         }

@@ -237,9 +237,7 @@ contract WeightedVotingTest is Test {
         voting.castWeightedVote(id, nullifier1, 0, WEIGHT_1, proofA, proofB, proofC);
         // Same identity, same election: the nullifier is already spent,
         // even for a different choice or weight.
-        vm.expectRevert(
-            abi.encodeWithSelector(NullifierRegistry.NullifierAlreadySpent.selector, id, nullifier1)
-        );
+        vm.expectRevert(abi.encodeWithSelector(NullifierRegistry.NullifierAlreadySpent.selector, id, nullifier1));
         voting.castWeightedVote(id, nullifier1, 1, WEIGHT_2, proofA, proofB, proofC);
     }
 
