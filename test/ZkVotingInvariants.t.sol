@@ -25,7 +25,10 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///   - voting windows only move forward: an election's end is never
 ///     earlier than the end it was created with;
 ///   - verifier pins: each election's pinned verifier always matches
-///     the ghost pin, so no pin changes once voting has opened.
+///     the ghost pin, so no pin changes once voting has opened;
+///   - quorums: each election's on-chain quorum always matches the
+///     ghost quorum, and a finalized election always met its quorum
+///     (finalize reverts while turnout is short).
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -155,6 +158,32 @@ contract ZkVotingInvariantsTest is Test {
                 handler.ghostElectionVerifier(id),
                 "on-chain verifier != ghost pin"
             );
+        }
+    }
+
+    /// @notice Every election's on-chain quorum matches the ghost quorum.
+    /// @dev The quorum is 0 at creation and may only change before the
+    ///   window opens, so the ghost tracks every legal change; any
+    ///   drift means the contract changed a quorum it should have frozen.
+    function invariant_quorumMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            assertEq(handler.voting().quorumOf(id), handler.ghostQuorum(id), "on-chain quorum != ghost quorum");
+        }
+    }
+
+    /// @notice A finalized election always met its quorum.
+    /// @dev `finalize` reverts while `totalVotes < quorum`, so the
+    ///   only way an election finalizes is with turnout at or above
+    ///   its quorum (a zero quorum is always met).
+    function invariant_finalizedElectionsMetQuorum() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            if (!handler.ghostFinalized(id)) continue;
+            assertGe(
+                handler.ghostTotalVotes(id), handler.ghostQuorum(id), "finalized election below quorum"
+            );
+            assertTrue(handler.voting().quorumMet(id), "finalized election reports quorum unmet");
         }
     }
 }

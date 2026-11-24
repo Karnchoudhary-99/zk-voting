@@ -71,6 +71,8 @@ contract ZkVotingHandler is Test {
     mapping(uint256 => address) public ghostElectionVerifier;
     /// @notice electionId => true when the election pins verifierB.
     mapping(uint256 => bool) public ghostUsesVerifierB;
+    /// @notice electionId => minimum-turnout quorum (ghost copy, 0 = none).
+    mapping(uint256 => uint256) public ghostQuorum;
 
     /// @notice Number of elections created.
     uint256 public electionsCreated;
@@ -198,6 +200,7 @@ contract ZkVotingHandler is Test {
         ghostCreatedEnd[electionId] = end;
         ghostUsesVerifierB[electionId] = useB;
         ghostElectionVerifier[electionId] = address(useB ? verifierB : verifier);
+        ghostQuorum[electionId] = 0;
         unchecked {
             ++electionsCreated;
             ++actionsTaken;
@@ -246,12 +249,16 @@ contract ZkVotingHandler is Test {
     }
 
     /// @notice Finalize an election whose window has ended (no-op otherwise).
+    /// @dev Also a no-op while turnout is below the election's quorum:
+    ///   finalize reverts then, and the fuzz must extend the window
+    ///   (or cancel) instead of finalizing.
     function finalizeElection(uint256 seed) public {
         if (electionsCreated == 0) return;
         uint256 electionId = 1 + (seed % electionsCreated);
         if (ghostFinalized[electionId]) return;
         if (ghostCancelled[electionId]) return;
         if (block.timestamp < electionVotingEnd[electionId]) return;
+        if (ghostTotalVotes[electionId] < ghostQuorum[electionId]) return;
         voting.finalize(electionId);
         ghostFinalized[electionId] = true;
         uint256 choiceCount = ghostChoiceCount[electionId];
@@ -303,6 +310,24 @@ contract ZkVotingHandler is Test {
     /// @notice Flip verifierB's accept switch.
     function toggleVerifierB() public {
         verifierB.setAccept(!verifierB.accept());
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Set one not-yet-open election's quorum (0-8 ballots).
+    /// @dev No-op unless the election exists and voting has not
+    ///   started yet — the contract freezes the quorum once ballots
+    ///   can be cast. The ghost quorum follows every legal change.
+    function setQuorum(uint256 seed, uint256 quorumSeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (seed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (block.timestamp >= electionVotingStart[electionId]) return;
+        uint256 quorum = quorumSeed % 9;
+        voting.setQuorum(electionId, quorum);
+        ghostQuorum[electionId] = quorum;
         unchecked {
             ++actionsTaken;
         }
