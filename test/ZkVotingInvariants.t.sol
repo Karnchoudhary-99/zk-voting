@@ -23,7 +23,9 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///   - cancellation is terminal: a cancelled election never finalizes
 ///     and its tally stays frozen at the cancel-time total;
 ///   - voting windows only move forward: an election's end is never
-///     earlier than the end it was created with.
+///     earlier than the end it was created with;
+///   - verifier pins: each election's pinned verifier always matches
+///     the ghost pin, so no pin changes once voting has opened.
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -36,7 +38,7 @@ contract ZkVotingInvariantsTest is Test {
     function invariant_talliesMatchNullifiers() public view {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
-            (uint256[] memory tallies, uint256 total, , ) = handler.voting().results(id);
+            (uint256[] memory tallies, uint256 total,,) = handler.voting().results(id);
             uint256 sum;
             for (uint256 c = 0; c < tallies.length; ++c) {
                 assertEq(tallies[c], handler.ghostTallies(id, c), "tally != ghost tally");
@@ -54,7 +56,7 @@ contract ZkVotingInvariantsTest is Test {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
             if (!handler.ghostFinalized(id)) continue;
-            (uint256[] memory tallies, , , bool finalized) = handler.voting().results(id);
+            (uint256[] memory tallies,,, bool finalized) = handler.voting().results(id);
             assertTrue(finalized, "ghost-finalized election not finalized on-chain");
             for (uint256 c = 0; c < tallies.length; ++c) {
                 assertEq(tallies[c], handler.ghostFinalTallies(id, c), "finalized tally changed");
@@ -66,7 +68,7 @@ contract ZkVotingInvariantsTest is Test {
     function invariant_winnerIsFirstMax() public view {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
-            (uint256[] memory tallies, , uint256 winner, ) = handler.voting().results(id);
+            (uint256[] memory tallies,, uint256 winner,) = handler.voting().results(id);
             uint256 best = 0;
             for (uint256 c = 1; c < tallies.length; ++c) {
                 if (tallies[c] > tallies[best]) best = c;
@@ -93,7 +95,7 @@ contract ZkVotingInvariantsTest is Test {
         for (uint256 id = 1; id <= elections; ++id) {
             bytes32[] memory voters = handler.electionVoterList(id);
             bytes32 expected = Merkle.computeRoot(voters);
-            (, , bytes32 root, , , , , , , ) = handler.voting().getElection(id);
+            (,, bytes32 root,,,,,,,) = handler.voting().getElection(id);
             assertEq(root, expected, "voter root != creation snapshot root");
         }
     }
@@ -125,7 +127,7 @@ contract ZkVotingInvariantsTest is Test {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
             if (!handler.ghostCancelled(id)) continue;
-            (, uint256 total, , bool finalized) = handler.voting().results(id);
+            (, uint256 total,, bool finalized) = handler.voting().results(id);
             assertFalse(finalized, "cancelled election finalized");
             assertEq(total, handler.ghostCancelledTotalVotes(id), "cancelled tally changed");
         }
@@ -138,6 +140,21 @@ contract ZkVotingInvariantsTest is Test {
             (,,,,, uint256 end,,,,) = handler.voting().getElection(id);
             assertGe(end, handler.ghostCreatedEnd(id), "voting end moved earlier");
             assertEq(end, handler.electionVotingEnd(id), "on-chain end != ghost end");
+        }
+    }
+
+    /// @notice Every election's pinned verifier matches the ghost pin.
+    /// @dev The pin is set at creation and may only change before the
+    ///   window opens, so the ghost tracks every legal change; any
+    ///   drift means the contract changed a pin it should have frozen.
+    function invariant_electionVerifierMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            assertEq(
+                address(handler.voting().electionVerifier(id)),
+                handler.ghostElectionVerifier(id),
+                "on-chain verifier != ghost pin"
+            );
         }
     }
 }

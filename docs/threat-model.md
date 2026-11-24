@@ -31,7 +31,12 @@ limitation is a real gap, not a roadmap promise.
    documented, not hidden). With that key, proofs are not sound: anyone
    can forge a ballot that verifies. The `MockVerifier` used in tests
    accepts everything by design. A production deployment must run a
-   real trusted setup and swap the verifier in via `setVerifier`.
+   real trusted setup and swap the verifier in via `setVerifier`
+   (the default for elections created afterwards) or
+   `setElectionVerifier` (one election, before its window opens).
+   Pinning is per election on purpose: a circuit upgrade must never
+   strand ballots already being built, so an election's verifier
+   freezes once voting opens.
 3. **Keccak, not Poseidon.** Commitments and nullifiers use keccak256,
    which is cheap on-chain but expensive inside a SNARK circuit. The
    scheme's structure is unchanged by swapping the hash, but until a
@@ -74,13 +79,18 @@ limitation is a real gap, not a roadmap promise.
 - Voting before the window, after the window, or in a cancelled
   election → reverts; finalizing before the end → reverts.
 - Finalized tallies never change; cancelled tallies stay frozen at
-  the cancel-time total; voting ends only move forward
-  (`test/ZkVotingInvariants.t.sol`, 9 invariants, fuzzed).
+  the cancel-time total; voting ends only move forward; each
+  election's pinned verifier always matches its ghost pin
+  (`test/ZkVotingInvariants.t.sol`, 10 invariants, fuzzed).
 - `setVerifier` to the zero address → reverts; a verifier swap is
   the only way to move from the placeholder key to a real one, and it
   is owner-only, so a compromised owner key can also swap in a
   permissive verifier — owner-key security is out of scope for the
-  contracts and must be handled operationally (multisig).
+  contracts and must be handled operationally (multisig). Note the
+  blast radius is bounded by pinning: swapping the default only
+  affects elections created afterwards; changing an existing
+  election's pin needs `setElectionVerifier` before its window opens,
+  and neither call can touch an election that is already voting.
 
 ## Out of scope
 
