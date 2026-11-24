@@ -42,6 +42,21 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   quorum is frozen once voting opens, so voters are never judged
 ///   against a bar that moved mid-election.
 ///
+///   Voting mode: most elections are single-choice (one ballot = one
+///   choice). An approval election (`createApprovalElection`) lets each
+///   voter approve any subset of the choices: the ballot carries a
+///   bitmask (`approvals`, bit `i` set = choice `i` approved, at least
+///   one bit set, no bits above the choice count) and the tally counts
+///   one approval per set bit, so `totalVotes` still counts ballots
+///   while the tallies can sum to more than `totalVotes`. The winner
+///   is the choice with the most approvals (ties go to the
+///   earliest-listed choice). The bitmask is the fourth public input
+///   of the proof, exactly where a single choice would be, so the
+///   proof binds the ballot to the approved set. The mode is fixed at
+///   creation and never changes — `castVote` only works on
+///   single-choice elections and `castApprovalVote` only on approval
+///   ones, so a ballot can never be counted under the wrong rules.
+///
 ///   Time model: `registrationDeadline` is when registration for the
 ///   election closes, `votingStart`/`votingEnd` bound the ballot window,
 ///   and `finalize` may only run after `votingEnd`. The authority calls
@@ -53,11 +68,21 @@ contract ZkVoting is Ownable {
     /// @notice Maximum number of choices in an election.
     uint256 public constant MAX_CHOICES = 16;
 
+    /// @notice How ballots are counted in an election.
+    /// @dev Single: one ballot votes for exactly one choice.
+    ///   Approval: one ballot approves any subset of the choices,
+    ///   carried as a bitmask (bit i = choice i approved).
+    enum VotingMode {
+        Single,
+        Approval
+    }
+
     struct Election {
         string title;
         string[] choices;
         bytes32 voterRoot;
         IVerifier verifier;
+        VotingMode mode;
         uint256 registrationDeadline;
         uint256 votingStart;
         uint256 votingEnd;
@@ -75,7 +100,12 @@ contract ZkVoting is Ownable {
     uint256 private _nextElectionId = 1;
 
     event ElectionCreated(
-        uint256 indexed electionId, string title, bytes32 voterRoot, uint256 votingStart, uint256 votingEnd
+        uint256 indexed electionId,
+        string title,
+        bytes32 voterRoot,
+        VotingMode mode,
+        uint256 votingStart,
+        uint256 votingEnd
     );
     event BallotCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 choice);
     event ElectionFinalized(uint256 indexed electionId, uint256 winningChoice, uint256 winningVotes);
@@ -101,6 +131,8 @@ contract ZkVoting is Ownable {
     error VotingNotEnded(uint256 electionId);
     error VotingAlreadyOpen(uint256 electionId);
     error QuorumNotMet(uint256 electionId, uint256 totalVotes, uint256 quorum);
+    error WrongVotingMode(uint256 electionId);
+    error InvalidApprovals(uint256 approvals);
 
     constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
         if (address(verifier_) == address(0) || address(nullifierRegistry_) == address(0)) revert ZeroAddress();
@@ -108,7 +140,7 @@ contract ZkVoting is Ownable {
         nullifierRegistry = nullifierRegistry_;
     }
 
-    /// @notice Create an election with a snapshotted voter root.
+    /// @notice Create a single-choice election with a snapshotted voter root.
     /// @dev The voter root must already cover every voter allowed in
     ///   this election; registrations after creation do not affect it.
     ///   Pass `address(0)` as `verifier_` to pin the current default
@@ -123,6 +155,40 @@ contract ZkVoting is Ownable {
         uint256 votingStart,
         uint256 votingEnd
     ) external onlyOwner returns (uint256 electionId) {
+        return _createElection(
+            title, choices, voterRoot, verifier_, registrationDeadline, votingStart, votingEnd, VotingMode.Single
+        );
+    }
+
+    /// @notice Create an approval election with a snapshotted voter root.
+    /// @dev Same rules as `createElection`, except each ballot approves
+    ///   a subset of the choices (see `castApprovalVote`). The mode is
+    ///   fixed at creation and never changes.
+    function createApprovalElection(
+        string calldata title,
+        string[] calldata choices,
+        bytes32 voterRoot,
+        IVerifier verifier_,
+        uint256 registrationDeadline,
+        uint256 votingStart,
+        uint256 votingEnd
+    ) external onlyOwner returns (uint256 electionId) {
+        return _createElection(
+            title, choices, voterRoot, verifier_, registrationDeadline, votingStart, votingEnd, VotingMode.Approval
+        );
+    }
+
+    /// @notice Shared election creation for both voting modes.
+    function _createElection(
+        string calldata title,
+        string[] calldata choices,
+        bytes32 voterRoot,
+        IVerifier verifier_,
+        uint256 registrationDeadline,
+        uint256 votingStart,
+        uint256 votingEnd,
+        VotingMode mode
+    ) internal returns (uint256 electionId) {
         if (choices.length < MIN_CHOICES || choices.length > MAX_CHOICES) {
             revert InvalidChoiceCount(choices.length);
         }
@@ -141,11 +207,12 @@ contract ZkVoting is Ownable {
         }
         election.voterRoot = voterRoot;
         election.verifier = address(verifier_) == address(0) ? verifier : verifier_;
+        election.mode = mode;
         election.registrationDeadline = registrationDeadline;
         election.votingStart = votingStart;
         election.votingEnd = votingEnd;
         election.tallies = new uint256[](choices.length);
-        emit ElectionCreated(electionId, title, voterRoot, votingStart, votingEnd);
+        emit ElectionCreated(electionId, title, voterRoot, mode, votingStart, votingEnd);
     }
 
     /// @notice Cast a ballot during the voting window.
@@ -163,6 +230,7 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (election.mode != VotingMode.Single) revert WrongVotingMode(electionId);
         if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
         if (choice >= election.choices.length) revert InvalidChoice(choice);
@@ -181,6 +249,56 @@ contract ZkVoting is Ownable {
             ++election.totalVotes;
         }
         emit BallotCast(electionId, nullifier, choice);
+    }
+
+    /// @notice Cast an approval ballot during the voting window.
+    /// @dev Only for approval elections (`createApprovalElection`).
+    ///   `approvals` is a bitmask: bit `i` set approves choice `i`.
+    ///   At least one bit must be set and no bit may sit above the
+    ///   choice count. The bitmask is the fourth public input of the
+    ///   proof, exactly where a single choice would be, so the proof
+    ///   binds the ballot to the approved set. Each set bit adds one
+    ///   approval to that choice's tally; `totalVotes` counts the
+    ///   ballot once, so tallies can sum to more than `totalVotes`.
+    ///   Quorum counts ballots, not approvals.
+    function castApprovalVote(
+        uint256 electionId,
+        bytes32 nullifier,
+        uint256 approvals,
+        uint256[2] calldata proofA,
+        uint256[2][2] calldata proofB,
+        uint256[2] calldata proofC
+    ) external {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (election.mode != VotingMode.Approval) revert WrongVotingMode(electionId);
+        if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
+        if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
+        if (approvals == 0 || approvals >> election.choices.length != 0) revert InvalidApprovals(approvals);
+        if (nullifier == bytes32(0)) revert ZeroNullifier();
+
+        uint256[] memory input = new uint256[](4);
+        input[0] = uint256(election.voterRoot);
+        input[1] = uint256(nullifier);
+        input[2] = electionId;
+        input[3] = approvals;
+        if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
+
+        nullifierRegistry.spendNullifier(electionId, nullifier);
+        uint256 remaining = approvals;
+        for (uint256 i = 0; i < election.choices.length; ++i) {
+            if (remaining & 1 == 1) {
+                unchecked {
+                    ++election.tallies[i];
+                }
+            }
+            remaining >>= 1;
+        }
+        unchecked {
+            ++election.totalVotes;
+        }
+        emit BallotCast(electionId, nullifier, approvals);
     }
 
     /// @notice Finalize an election after its voting window has ended.
@@ -287,6 +405,16 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         return election.verifier;
+    }
+
+    /// @notice One election's voting mode (Single or Approval).
+    /// @dev The mode is not part of `getElection`'s tuple — read it
+    ///   here. (Eleven return values overflow the EVM stack, so the
+    ///   mode gets its own getter, like the pinned verifier.)
+    function electionMode(uint256 electionId) external view returns (VotingMode) {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        return election.mode;
     }
 
     /// @notice One election's minimum-turnout quorum (0 = no requirement).
