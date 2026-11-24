@@ -13,6 +13,7 @@ limitation is a real gap, not a roadmap promise.
 | The voter set is fixed per election | `voterRoot` is snapshotted at `createElection`; later registrations cannot change it. |
 | Results are final once finalized | `finalize` is one-way; tallies are immutable after it. |
 | A broken election can be stopped | `cancelElection` (owner-only, pre-finalize) blocks further ballots and finalization. |
+| Ballots are counted under the rules the election was created with | Each election pins its voting mode (`Single` or `Approval`) at creation; the mode never changes, and `castVote` / `castApprovalVote` each reject the other mode (`WrongVotingMode`). |
 
 ## Trust assumptions (read these first)
 
@@ -81,11 +82,19 @@ limitation is a real gap, not a roadmap promise.
 - Finalizing below the quorum → reverts (`QuorumNotMet`); the quorum
   itself can only be set before the window opens, and a finalized
   election always met its quorum (`test/ZkVotingInvariants.t.sol`,
-  12 invariants, fuzzed).
+  13 invariants, fuzzed).
 - Finalized tallies never change; cancelled tallies stay frozen at
   the cancel-time total; voting ends only move forward; each
   election's pinned verifier always matches its ghost pin
-  (`test/ZkVotingInvariants.t.sol`, 12 invariants, fuzzed).
+  (`test/ZkVotingInvariants.t.sol`, 13 invariants, fuzzed).
+- Approval ballots: an empty bitmask or a bit above the choice count
+  → reverts (`InvalidApprovals`); `castVote` on an approval election
+  and `castApprovalVote` on a single-choice election → revert
+  (`WrongVotingMode`); the fuzz pins the mode per election
+  (`invariant_approvalModeMatchesGhost`, 13 invariants, fuzzed) and
+  checks approval tally arithmetic — tallies sum to between
+  `totalVotes` and `totalVotes * choices`, no tally above
+  `totalVotes`.
 - `setVerifier` to the zero address → reverts; a verifier swap is
   the only way to move from the placeholder key to a real one, and it
   is owner-only, so a compromised owner key can also swap in a

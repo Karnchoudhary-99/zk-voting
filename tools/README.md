@@ -47,6 +47,14 @@ python3 tools/voter_tool.py audit-results \
 #    simulated turnout falls short, mirroring on-chain finalize.
 python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
   --turnout 0.8 --quorum 8 --voters-out sim-voters.json --ballots-out sim-ballots.json
+
+# 8. For an approval election, add --mode approval to the audit and
+#    simulation commands: each ballot's `choice` is then a bitmask
+#    (bit i set = choice i approved), the tallies count one approval
+#    per set bit, and `total_votes` counts ballots, not approvals.
+python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
+  --turnout 0.8 --mode approval --voters-out sim-voters.json --ballots-out sim-ballots.json
+python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode approval
 ```
 
 ## Commands
@@ -59,11 +67,11 @@ python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
 | `root --voters FILE` | Merkle root of the file's commitments, in order. |
 | `proof --voters FILE --index I` | Membership proof for voter `I` (JSON: leaf + proof). |
 | `verify --root R --leaf L --proof P1,P2,...` | Check a proof; exits 1 when invalid. |
-| `audit --ballots FILE --choices N` | Recompute a tally; flags duplicate nullifiers and out-of-range choices; exits 1 when invalid. |
-| `audit-results --results FILE --ballots FILE --voters FILE --election-id N` | Audit an exported on-chain result against its ballots and voter set (9 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters, quorum); exits 1 on any failure. |
-| `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. |
+| `audit --ballots FILE --choices N [--mode MODE]` | Recompute a tally; flags duplicate nullifiers and out-of-range choices; exits 1 when invalid. In approval mode (`--mode approval`) each ballot's `choice` is a bitmask and the tallies count one approval per set bit. |
+| `audit-results --results FILE --ballots FILE --voters FILE --election-id N [--mode MODE]` | Audit an exported on-chain result against its ballots and voter set (9 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters, quorum); exits 1 on any failure. |
+| `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. For an approval ballot, `--choice` is the bitmask. |
 | `check-receipt --receipt R --ballots FILE --election-id N` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. |
-| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the audit verdict (9 checks when `--quorum` is set); exits 1 if the audit fails. |
+| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] [--mode MODE] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the audit verdict (9 checks when `--quorum` is set); exits 1 if the audit fails. In approval mode (`--mode approval`) each ballot approves a random non-empty subset of the choices, carried as a bitmask. |
 
 ## Voter-set file format
 
