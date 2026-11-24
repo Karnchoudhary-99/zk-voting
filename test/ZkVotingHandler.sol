@@ -4,6 +4,7 @@ pragma solidity 0.8.24;
 import {Test} from "forge-std/Test.sol";
 import {Identity} from "../src/Identity.sol";
 import {Merkle} from "../src/Merkle.sol";
+import {IVerifier} from "../src/IVerifier.sol";
 import {MockVerifier} from "../src/MockVerifier.sol";
 import {NullifierRegistry} from "../src/NullifierRegistry.sol";
 import {VoterRegistry} from "../src/VoterRegistry.sol";
@@ -26,6 +27,9 @@ contract ZkVotingHandler is Test {
     uint256 public constant IDENTITY_COUNT = 8;
 
     MockVerifier public verifier;
+    /// @notice Second mock verifier: some elections pin this one, so
+    ///   the fuzz exercises per-election verifier pinning.
+    MockVerifier public verifierB;
     NullifierRegistry public nullifiers;
     VoterRegistry public registry;
     ZkVoting public voting;
@@ -63,6 +67,10 @@ contract ZkVotingHandler is Test {
     mapping(uint256 => uint256) public ghostCancelledTotalVotes;
     /// @notice electionId => voting window end at creation (ends only move forward).
     mapping(uint256 => uint256) public ghostCreatedEnd;
+    /// @notice electionId => pinned verifier (ghost copy of the election's pin).
+    mapping(uint256 => address) public ghostElectionVerifier;
+    /// @notice electionId => true when the election pins verifierB.
+    mapping(uint256 => bool) public ghostUsesVerifierB;
 
     /// @notice Number of elections created.
     uint256 public electionsCreated;
@@ -84,6 +92,7 @@ contract ZkVotingHandler is Test {
 
     constructor() {
         verifier = new MockVerifier();
+        verifierB = new MockVerifier();
         nullifiers = new NullifierRegistry();
         registry = new VoterRegistry();
         voting = new ZkVoting(verifier, nullifiers);
@@ -168,9 +177,18 @@ contract ZkVotingHandler is Test {
             choices[i] = names[i];
         }
         bytes32 root = Merkle.computeRoot(_registeredMemory());
-        uint256 start = block.timestamp;
-        uint256 end = block.timestamp + 1 days;
-        uint256 electionId = voting.createElection("Fuzz Election", choices, root, start, start, end);
+        // A third of elections open 6 hours in the future, so the
+        // fuzz also exercises pre-open actions (notably
+        // setElectionVerifier, which the contract only allows before
+        // the window opens).
+        uint256 start = block.timestamp + (seed % 3 == 0 ? 6 hours : 0);
+        uint256 end = start + 1 days;
+        // Half the elections pin verifierB explicitly, so the fuzz
+        // exercises per-election verifier pinning; the rest pin the
+        // default (address(0) at creation).
+        bool useB = seed % 2 == 0;
+        IVerifier pinned = useB ? IVerifier(address(verifierB)) : IVerifier(address(0));
+        uint256 electionId = voting.createElection("Fuzz Election", choices, root, pinned, start, start, end);
         for (uint256 i = 0; i < registeredList.length; ++i) {
             electionVoters[electionId].push(registeredList[i]);
         }
@@ -178,6 +196,8 @@ contract ZkVotingHandler is Test {
         electionVotingStart[electionId] = start;
         electionVotingEnd[electionId] = end;
         ghostCreatedEnd[electionId] = end;
+        ghostUsesVerifierB[electionId] = useB;
+        ghostElectionVerifier[electionId] = address(useB ? verifierB : verifier);
         unchecked {
             ++electionsCreated;
             ++actionsTaken;
@@ -196,7 +216,9 @@ contract ZkVotingHandler is Test {
         if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
             return;
         }
-        if (!verifier.accept()) return;
+        // The election's own pinned verifier decides the ballot.
+        bool accepting = ghostUsesVerifierB[electionId] ? verifierB.accept() : verifier.accept();
+        if (!accepting) return;
         uint256 choiceCount = ghostChoiceCount[electionId];
         uint256 choice = choiceSeed % choiceCount;
         uint256 i = identitySeed % IDENTITY_COUNT;
@@ -273,6 +295,34 @@ contract ZkVotingHandler is Test {
     /// @notice Flip the mock verifier's accept switch.
     function toggleVerifier() public {
         verifier.setAccept(!verifier.accept());
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Flip verifierB's accept switch.
+    function toggleVerifierB() public {
+        verifierB.setAccept(!verifierB.accept());
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Swap one not-yet-open election's pinned verifier.
+    /// @dev No-op unless the election exists and voting has not
+    ///   started yet — the contract freezes the pin once ballots
+    ///   can be cast. The swap flips the election between the two
+    ///   mock verifiers, and the ghost pin follows.
+    function setElectionVerifier(uint256 seed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (seed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (block.timestamp >= electionVotingStart[electionId]) return;
+        bool useB = !ghostUsesVerifierB[electionId];
+        voting.setElectionVerifier(electionId, useB ? IVerifier(address(verifierB)) : IVerifier(address(verifier)));
+        ghostUsesVerifierB[electionId] = useB;
+        ghostElectionVerifier[electionId] = address(useB ? verifierB : verifier);
         unchecked {
             ++actionsTaken;
         }
