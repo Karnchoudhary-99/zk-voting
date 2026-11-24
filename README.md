@@ -18,6 +18,7 @@ a counter.
 - [x] Off-chain voter tooling (Python: commitments, roots, proofs, tally audit)
 - [x] Election administration (cancel, extend window, threat model, runbook)
 - [x] Independent results audit (export script + 8-check audit vs ballots and voter set)
+- [x] Per-election verifier pinning (each election pins its verifier at creation; pre-open swap, frozen once voting opens)
 - [ ] Self-review checklist, then public
 
 ## Design
@@ -77,6 +78,19 @@ The G2 generator coordinates were verified against py_ecc and the
 pairing precompile (the precompile takes G2 as
 imaginary-first, real-second).
 
+Per-election pinning: each election pins its own verifier at creation
+(`createElection(..., verifier_)` — pass `address(0)` to pin the
+current default). Circuits get upgraded, and voters build proofs
+against one circuit version, so a mid-election verifier swap would
+strand their proofs: the pin is frozen once the voting window opens.
+The owner may still fix a misconfigured pin with
+`setElectionVerifier`, but only before voting starts, and
+`setVerifier` (which changes the default for future elections only)
+never touches elections already created. Read an election's pin with
+`electionVerifier`. The fuzz suite pins a second mock verifier on
+half its elections and asserts the on-chain pin always matches the
+ghost pin.
+
 ## Election lifecycle (done)
 
 - `ZkVoting` — the authority creates elections with a snapshotted voter
@@ -85,7 +99,11 @@ imaginary-first, real-second).
   then nullifier spend — a double vote reverts); the authority
   finalizes after the window (`finalize`, one-way), and anyone reads
   the tally (`results`, `getElection`). Ties go to the earliest-listed
-  choice. `setVerifier` swaps the proof verifier. The authority can
+  choice. `setVerifier` swaps the proof verifier (the default for
+  elections created afterwards — existing elections keep the verifier
+  they pinned at creation; see the proof-verification section).
+  A misconfigured pin can be fixed before voting opens with
+  `setElectionVerifier`. The authority can
   also stop a broken election (`cancelElection`: one-way, blocks
   further ballots and finalization) or give voters more time
   (`extendVotingWindow`: forward-only, while voting is still open).
@@ -206,10 +224,10 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-89 Foundry tests green: identity scheme (8), voter registry (13),
-nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (31),
-off-chain tooling cross-check (3), system invariants (9, stateful fuzz:
-256 runs x depth 100); plus 10 pytest tests for the Python tooling.
+98 Foundry tests green: identity scheme (8), voter registry (13),
+nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (39),
+off-chain tooling cross-check (3), system invariants (10, stateful fuzz:
+256 runs x depth 100); plus 20 pytest tests for the Python tooling.
 
 ## License
 
