@@ -78,10 +78,14 @@ limitation is a real gap, not a roadmap promise.
   (nullifiers are scoped per election).
 - Voting before the window, after the window, or in a cancelled
   election → reverts; finalizing before the end → reverts.
+- Finalizing below the quorum → reverts (`QuorumNotMet`); the quorum
+  itself can only be set before the window opens, and a finalized
+  election always met its quorum (`test/ZkVotingInvariants.t.sol`,
+  12 invariants, fuzzed).
 - Finalized tallies never change; cancelled tallies stay frozen at
   the cancel-time total; voting ends only move forward; each
   election's pinned verifier always matches its ghost pin
-  (`test/ZkVotingInvariants.t.sol`, 10 invariants, fuzzed).
+  (`test/ZkVotingInvariants.t.sol`, 12 invariants, fuzzed).
 - `setVerifier` to the zero address → reverts; a verifier swap is
   the only way to move from the placeholder key to a real one, and it
   is owner-only, so a compromised owner key can also swap in a

@@ -530,4 +530,144 @@ contract ZkVotingTest is Test {
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
         voting.electionVerifier(99);
     }
+
+    function test_quorumDefaultsToZero() public {
+        uint256 id = _createElection();
+        assertEq(voting.quorumOf(id), 0);
+        assertTrue(voting.quorumMet(id));
+    }
+
+    function test_setQuorumStoresAndEmits() public {
+        uint256 id = voting.createElection(
+            "Future",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        vm.expectEmit(true, false, false, true);
+        emit ZkVoting.QuorumUpdated(id, 2);
+        voting.setQuorum(id, 2);
+        assertEq(voting.quorumOf(id), 2);
+        assertFalse(voting.quorumMet(id));
+        // Clearing the requirement again is a legal pre-open change.
+        voting.setQuorum(id, 0);
+        assertEq(voting.quorumOf(id), 0);
+        assertTrue(voting.quorumMet(id));
+    }
+
+    function test_setQuorumRejectsAfterOpen() public {
+        uint256 id = _createElection();
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.VotingAlreadyOpen.selector, id));
+        voting.setQuorum(id, 2);
+        assertEq(voting.quorumOf(id), 0);
+    }
+
+    function test_setQuorumRejectsBadCalls() public {
+        uint256 id = voting.createElection(
+            "Future",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.setQuorum(99, 2);
+        address stranger = makeAddr("stranger");
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.NotOwner.selector, stranger));
+        voting.setQuorum(id, 2);
+        // Cancelled elections cannot gain a quorum either.
+        voting.cancelElection(id);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.AlreadyCancelled.selector, id));
+        voting.setQuorum(id, 2);
+        // Finalized elections are frozen too.
+        uint256 done = _createElection();
+        vm.warp(block.timestamp + 1 days + 1);
+        voting.finalize(done);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.AlreadyFinalized.selector, done));
+        voting.setQuorum(done, 1);
+    }
+
+    function test_quorumGettersRejectUnknownElection() public {
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.quorumOf(99);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.quorumMet(99);
+    }
+
+    function test_finalizeRejectsBelowQuorum() public {
+        uint256 id = voting.createElection(
+            "Future",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        voting.setQuorum(id, 2);
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+        assertFalse(voting.quorumMet(id));
+        vm.warp(block.timestamp + 1 days + 1);
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.QuorumNotMet.selector, id, 1, 2));
+        voting.finalize(id);
+    }
+
+    function test_finalizeSucceedsAtQuorum() public {
+        uint256 id = voting.createElection(
+            "Future",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        voting.setQuorum(id, 2);
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+        voting.castVote(id, nullifier2, 1, proofA, proofB, proofC);
+        assertTrue(voting.quorumMet(id));
+        vm.warp(block.timestamp + 1 days + 1);
+        voting.finalize(id);
+        (,,, bool finalized) = voting.results(id);
+        assertTrue(finalized);
+    }
+
+    function test_quorumZeroFinalizesWithNoVotes() public {
+        uint256 id = _createElection();
+        vm.warp(block.timestamp + 1 days + 1);
+        voting.finalize(id);
+        (,,, bool finalized) = voting.results(id);
+        assertTrue(finalized);
+    }
+
+    function test_quorumRecoveryViaExtension() public {
+        uint256 id = voting.createElection(
+            "Future",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        voting.setQuorum(id, 2);
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+        // Turnout is short, so the authority extends the window
+        // while it is still open and collects the missing ballot.
+        voting.extendVotingWindow(id, block.timestamp + 1 days);
+        voting.castVote(id, nullifier2, 1, proofA, proofB, proofC);
+        vm.warp(block.timestamp + 1 days + 1);
+        voting.finalize(id);
+        (,,, bool finalized) = voting.results(id);
+        assertTrue(finalized);
+    }
 }

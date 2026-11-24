@@ -384,7 +384,12 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
     * every ballot's nullifier derives from a registered voter's
       nullifier secret for this election — a ballot from outside the
       voter set (a phantom vote) fails the audit even if its tally
-      adds up.
+      adds up;
+    * when the export carries a ``quorum`` (``script/ResultsJson.sol``
+      writes it from ``ZkVoting.quorumOf``), the recomputed total
+      meets it — an export without a quorum field is audited as if
+      there were none, so exports written before quorums existed
+      still pass.
 
     ``valid`` is True only when every check passes. A failed audit does
     not say which side is wrong — the export, the ballot list, or the
@@ -416,6 +421,8 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
         "voter_root_matches": exported_root == expected_root,
         "all_ballots_from_registered_voters": not unknown_nullifiers,
     }
+    if "quorum" in results:
+        checks["quorum_met"] = recomputed["total_votes"] >= results["quorum"]
     return {
         "checks": checks,
         "recomputed": recomputed,
@@ -430,6 +437,7 @@ def simulate_election(
     seed: int | None = None,
     election_id: int = 1,
     turnout: float = 1.0,
+    quorum: int = 0,
 ) -> dict:
     """Simulate a whole election off-chain, end to end.
 
@@ -439,8 +447,9 @@ def simulate_election(
     real election day. The result carries the voter set, the root, the
     ballot list (``{"nullifier": "0x...", "choice": int}``, the same
     shape ``audit`` and ``audit-results`` read), each voter's ballot
-    receipt, the recomputed tally, and the full 8-check
-    ``audit_results`` verdict on the simulated result.
+    receipt, the recomputed tally, and the full ``audit_results``
+    verdict on the simulated result (8 checks, plus a quorum check
+    when ``quorum`` is set).
 
     The point is a dry run before a real election: the authority can
     generate a voter set, hand the root to ``ZkVoting.createElection``,
@@ -456,6 +465,8 @@ def simulate_election(
         raise ValueError("an election needs at least 2 choices (ZkVoting.MIN_CHOICES)")
     if not 0.0 <= turnout <= 1.0:
         raise ValueError("turnout must be between 0.0 and 1.0, got %r" % (turnout,))
+    if quorum < 0:
+        raise ValueError("quorum must be at least 0, got %r" % (quorum,))
 
     voters = generate_voter_set(voter_count, seed=seed)
     root = merkle_root(voter_commitments(voters))
@@ -485,6 +496,7 @@ def simulate_election(
         "tallies": recomputed["tallies"],
         "total_votes": recomputed["total_votes"],
         "winning_choice": recomputed["winning_choice"],
+        "quorum": quorum,
         "finalized": True,
         "cancelled": False,
     }
@@ -498,6 +510,8 @@ def simulate_election(
         "tallies": recomputed["tallies"],
         "total_votes": recomputed["total_votes"],
         "winning_choice": recomputed["winning_choice"],
+        "quorum": quorum,
+        "quorum_met": recomputed["total_votes"] >= quorum,
         "audit": audit,
     }
 
@@ -589,6 +603,7 @@ def main(argv: list[str] | None = None) -> int:
     simulate.add_argument("--seed", type=int, default=None, help="reproducible simulation when given")
     simulate.add_argument("--election-id", type=int, default=1)
     simulate.add_argument("--turnout", type=float, default=1.0, help="fraction of voters who cast a ballot (0.0-1.0)")
+    simulate.add_argument("--quorum", type=int, default=0, help="minimum turnout for the result to count (0 = none)")
     simulate.add_argument("--voters-out", required=True, help="where to write the voter-set JSON")
     simulate.add_argument("--ballots-out", required=True, help="where to write the ballots JSON")
 
@@ -642,7 +657,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "simulate-election":
             result = simulate_election(
                 args.voters, args.choices, seed=args.seed,
-                election_id=args.election_id, turnout=args.turnout,
+                election_id=args.election_id, turnout=args.turnout, quorum=args.quorum,
             )
             save_voter_set(args.voters_out, result["voters"])
             with open(args.ballots_out, "w", encoding="utf-8") as handle:
@@ -656,6 +671,8 @@ def main(argv: list[str] | None = None) -> int:
                 "tallies": result["tallies"],
                 "total_votes": result["total_votes"],
                 "winning_choice": result["winning_choice"],
+                "quorum": result["quorum"],
+                "quorum_met": result["quorum_met"],
                 "audit_valid": result["audit"]["valid"],
                 "audit_checks": result["audit"]["checks"],
             }, indent=2))

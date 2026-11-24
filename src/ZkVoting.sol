@@ -34,6 +34,14 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   with `setElectionVerifier`, but only before the voting window
 ///   opens — once ballots can be cast, the verifier is frozen.
 ///
+///   An election may also carry a quorum: a minimum number of ballots
+///   for the result to count, set with `setQuorum` before the window
+///   opens (0 = no requirement). `finalize` reverts while turnout is
+///   short, so the authority extends the window to collect more
+///   ballots — or cancels the election if the bar cannot be met. The
+///   quorum is frozen once voting opens, so voters are never judged
+///   against a bar that moved mid-election.
+///
 ///   Time model: `registrationDeadline` is when registration for the
 ///   election closes, `votingStart`/`votingEnd` bound the ballot window,
 ///   and `finalize` may only run after `votingEnd`. The authority calls
@@ -53,6 +61,7 @@ contract ZkVoting is Ownable {
         uint256 registrationDeadline;
         uint256 votingStart;
         uint256 votingEnd;
+        uint256 quorum;
         bool finalized;
         bool cancelled;
         uint256[] tallies;
@@ -74,6 +83,7 @@ contract ZkVoting is Ownable {
     event VotingWindowExtended(uint256 indexed electionId, uint256 newVotingEnd);
     event VerifierUpdated(address indexed verifier);
     event ElectionVerifierUpdated(uint256 indexed electionId, address indexed verifier);
+    event QuorumUpdated(uint256 indexed electionId, uint256 quorum);
 
     error InvalidChoiceCount(uint256 count);
     error ZeroVoterRoot();
@@ -90,6 +100,7 @@ contract ZkVoting is Ownable {
     error InvalidExtension(uint256 electionId);
     error VotingNotEnded(uint256 electionId);
     error VotingAlreadyOpen(uint256 electionId);
+    error QuorumNotMet(uint256 electionId, uint256 totalVotes, uint256 quorum);
 
     constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
         if (address(verifier_) == address(0) || address(nullifierRegistry_) == address(0)) revert ZeroAddress();
@@ -182,6 +193,9 @@ contract ZkVoting is Ownable {
         if (election.cancelled) revert ElectionIsCancelled(electionId);
         if (election.finalized) revert AlreadyFinalized(electionId);
         if (block.timestamp < election.votingEnd) revert VotingNotEnded(electionId);
+        if (election.totalVotes < election.quorum) {
+            revert QuorumNotMet(electionId, election.totalVotes, election.quorum);
+        }
         election.finalized = true;
         uint256 winner = _winningChoice(election);
         emit ElectionFinalized(electionId, winner, election.tallies[winner]);
@@ -250,11 +264,48 @@ contract ZkVoting is Ownable {
         emit ElectionVerifierUpdated(electionId, address(verifier_));
     }
 
+    /// @notice Set one election's minimum-turnout quorum before it opens.
+    /// @dev Only before `votingStart`: once ballots can be cast the
+    ///   quorum is frozen, so voters are never judged against a bar
+    ///   that moved mid-election. `0` means no requirement (the
+    ///   default) — setting it back to 0 clears the requirement.
+    ///   `finalize` reverts while `totalVotes < quorum`; the
+    ///   authority's recovery is `extendVotingWindow` to collect
+    ///   more ballots, and the escape hatch is `cancelElection`.
+    function setQuorum(uint256 electionId, uint256 quorum) external onlyOwner {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.finalized) revert AlreadyFinalized(electionId);
+        if (election.cancelled) revert AlreadyCancelled(electionId);
+        if (block.timestamp >= election.votingStart) revert VotingAlreadyOpen(electionId);
+        election.quorum = quorum;
+        emit QuorumUpdated(electionId, quorum);
+    }
+
     /// @notice The verifier pinned to one election.
     function electionVerifier(uint256 electionId) external view returns (IVerifier) {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         return election.verifier;
+    }
+
+    /// @notice One election's minimum-turnout quorum (0 = no requirement).
+    /// @dev The quorum is not part of `getElection`'s tuple — read it
+    ///   here. (Eleven return values overflow the EVM stack, so the
+    ///   quorum gets its own getter, like the pinned verifier.)
+    function quorumOf(uint256 electionId) external view returns (uint256) {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        return election.quorum;
+    }
+
+    /// @notice Whether one election has met its quorum so far.
+    /// @dev A zero quorum is always met, so elections without a
+    ///   requirement finalize exactly as before.
+    function quorumMet(uint256 electionId) external view returns (bool) {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        return election.totalVotes >= election.quorum;
     }
 
     /// @notice Number of elections created so far.

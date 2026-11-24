@@ -17,8 +17,9 @@ a counter.
 - [x] Invariant fuzz tests + gas report
 - [x] Off-chain voter tooling (Python: commitments, roots, proofs, tally audit)
 - [x] Election administration (cancel, extend window, threat model, runbook)
-- [x] Independent results audit (export script + 8-check audit vs ballots and voter set)
+- [x] Independent results audit (export script + 9-check audit vs ballots and voter set)
 - [x] Per-election verifier pinning (each election pins its verifier at creation; pre-open swap, frozen once voting opens)
+- [x] Quorum / minimum turnout (setQuorum, finalize gate, simulate --quorum)
 - [ ] Self-review checklist, then public
 
 ## Design
@@ -107,7 +108,12 @@ ghost pin.
   also stop a broken election (`cancelElection`: one-way, blocks
   further ballots and finalization) or give voters more time
   (`extendVotingWindow`: forward-only, while voting is still open).
-  See `docs/operator-runbook.md` for the end-to-end authority flow
+  An election may also carry a minimum-turnout quorum (`setQuorum`,
+  owner-only, before voting opens, 0 = none): `finalize` reverts
+  while turnout is short, so the authority extends the window to
+  collect more ballots — or cancels. The quorum is frozen once
+  voting opens, like the pinned verifier; read it with `quorumOf`
+  and `quorumMet`. See `docs/operator-runbook.md` for the end-to-end authority flow
   and `docs/threat-model.md` for what the system does and does not
   protect.
 - `Merkle` — root computation and membership proofs over the registered
@@ -127,8 +133,12 @@ ghost pin.
   ballots and voter set (see below), and `simulate-election`, which
   runs a whole election off-chain — voter set, root, shuffled ballots
   at a chosen turnout, recomputed tally, ballot receipts, and the
-  full 8-check audit — so the authority can dry-run an election and
-  demos can run one without touching a chain. See `tools/README.md`
+  full audit (8 checks, plus a quorum check when the election
+  carries one) — so the authority can dry-run an election and
+  demos can run one without touching a chain. `simulate-election
+  --quorum N` reports whether the simulated turnout clears the bar,
+  and exits non-zero when it does not — the same verdict `finalize`
+  gives on-chain. See `tools/README.md`
   for the worked end-to-end example.
 - `script/ExportRoot.s.sol` — recompute any voter set's root with the
   on-chain Merkle library before creating the election, so a
@@ -158,13 +168,15 @@ python3 tools/voter_tool.py audit-results \
   --voters tools/fixtures/voter-set.json --election-id 1
 ```
 
-It checks 8 things and exits non-zero if any fails: the exported
+It checks 9 things and exits non-zero if any fails: the exported
 tallies/total/winner recompute from the ballots, the election is
 finalized and not cancelled, no duplicate nullifiers, no out-of-range
 choices, the exported voter root is the Merkle root of the voter set,
-and every ballot's nullifier derives from a registered voter's
+every ballot's nullifier derives from a registered voter's
 nullifier secret for this election — so a phantom ballot from outside
-the voter set fails the audit even when its tally adds up.
+the voter set fails the audit even when its tally adds up — and the
+recomputed total meets the exported quorum (the export always carries
+one now; exports written before quorums existed skip that check).
 `test/ExportResults.t.sol` runs a real election and writes both export
 files, and CI audits them with the same command above.
 
@@ -209,29 +221,31 @@ forge script script/Deploy.s.sol
 ```
 
 Run the end-to-end voting demo — registers 3 sample voters, creates an
-election, casts two ballots, shows the double-vote rejection, then
+election with a quorum of 2, casts two ballots, shows the double-vote rejection, then
 finalizes and prints the tally:
 
 ```bash
 forge script script/Demo.s.sol
 # registered voters:      3
 # election created:       1
+# quorum set:             2
 # ballots in election 1:  1
 # double vote rejected:  nullifier already spent
 # ballots in election 1:  2
 # final tally Red Rover:  1
 # final tally Blue Rover: 1
 # total votes:            2
+# quorum met:             true
 # winning choice:         0
 # finalized:              true
 ```
 
 ## Tests
 
-98 Foundry tests green: identity scheme (8), voter registry (13),
-nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (39),
-off-chain tooling cross-check (3), system invariants (10, stateful fuzz:
-256 runs x depth 100); plus 25 pytest tests for the Python tooling.
+109 Foundry tests green: identity scheme (8), voter registry (13),
+nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (48),
+off-chain tooling cross-check (3), system invariants (12, stateful fuzz:
+256 runs x depth 100); plus 29 pytest tests for the Python tooling.
 
 ## License
 

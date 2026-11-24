@@ -30,9 +30,10 @@ python3 tools/voter_tool.py proof --voters voters.json --index 0
 python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
 
 # 6. For the full independent audit, export the on-chain result and
-#    check it against the ballots and the voter set (8 checks: tallies,
+#    check it against the ballots and the voter set (9 checks: tallies,
 #    total, winner, finalization, duplicates, choice range, voter root,
-#    and every ballot from a registered voter).
+#    every ballot from a registered voter, and the quorum — the
+#    recomputed total must meet the quorum the export carries).
 ZK_VOTING=0x... ELECTION_ID=1 forge script script/ExportResults.s.sol --rpc-url <url>
 python3 tools/voter_tool.py audit-results \
   --results exports/election-1-results.json \
@@ -41,9 +42,11 @@ python3 tools/voter_tool.py audit-results \
 # 7. Dry-run a whole election off-chain first (no chain needed):
 #    10 voters, 3 choices, 80% turnout, reproducible with --seed 7.
 #    Writes the voter set and the ballots, prints the tally and the
-#    8-check audit verdict; exits 1 if the audit fails.
+#    audit verdict; exits 1 if the audit fails. --quorum N dry-runs
+#    the minimum-turnout bar: the audit fails (exit 1) when the
+#    simulated turnout falls short, mirroring on-chain finalize.
 python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
-  --turnout 0.8 --voters-out sim-voters.json --ballots-out sim-ballots.json
+  --turnout 0.8 --quorum 8 --voters-out sim-voters.json --ballots-out sim-ballots.json
 ```
 
 ## Commands
@@ -57,10 +60,10 @@ python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
 | `proof --voters FILE --index I` | Membership proof for voter `I` (JSON: leaf + proof). |
 | `verify --root R --leaf L --proof P1,P2,...` | Check a proof; exits 1 when invalid. |
 | `audit --ballots FILE --choices N` | Recompute a tally; flags duplicate nullifiers and out-of-range choices; exits 1 when invalid. |
-| `audit-results --results FILE --ballots FILE --voters FILE --election-id N` | Audit an exported on-chain result against its ballots and voter set (8 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters); exits 1 on any failure. |
+| `audit-results --results FILE --ballots FILE --voters FILE --election-id N` | Audit an exported on-chain result against its ballots and voter set (9 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters, quorum); exits 1 on any failure. |
 | `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. |
 | `check-receipt --receipt R --ballots FILE --election-id N` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. |
-| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the 8-check audit verdict; exits 1 if the audit fails. |
+| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the audit verdict (9 checks when `--quorum` is set); exits 1 if the audit fails. |
 
 ## Voter-set file format
 

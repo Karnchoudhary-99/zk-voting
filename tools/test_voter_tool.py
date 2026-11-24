@@ -390,6 +390,45 @@ def test_simulate_election_rejects_bad_args():
         simulate_election(5, 2, seed=1, turnout=1.5)
     with pytest.raises(ValueError):
         simulate_election(5, 2, seed=1, turnout=-0.1)
+    with pytest.raises(ValueError):
+        simulate_election(5, 2, seed=1, quorum=-1)
+
+
+def test_simulate_election_quorum_met_and_missed():
+    met = simulate_election(10, 3, seed=7, election_id=1, turnout=0.8, quorum=8)
+    assert met["total_votes"] == 8
+    assert met["quorum"] == 8
+    assert met["quorum_met"] is True
+    assert met["audit"]["valid"] is True
+    assert met["audit"]["checks"]["quorum_met"] is True
+    # Same turnout, higher bar: the audit fails on quorum alone.
+    missed = simulate_election(10, 3, seed=7, election_id=1, turnout=0.8, quorum=9)
+    assert missed["total_votes"] == 8
+    assert missed["quorum_met"] is False
+    assert missed["audit"]["valid"] is False
+    assert missed["audit"]["checks"]["quorum_met"] is False
+    assert all(v for k, v in missed["audit"]["checks"].items() if k != "quorum_met")
+
+
+def test_audit_results_quorum_check():
+    results, ballots, voters = _audit_fixture()
+    # The fixture has 3 ballots; a quorum of 3 passes, 4 fails.
+    results["quorum"] = 3
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["checks"]["quorum_met"] is True
+    assert report["valid"] is True
+    results["quorum"] = 4
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["checks"]["quorum_met"] is False
+    assert report["valid"] is False
+
+
+def test_audit_results_without_quorum_skips_quorum_check():
+    results, ballots, voters = _audit_fixture()
+    assert "quorum" not in results
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert "quorum_met" not in report["checks"]
+    assert report["valid"] is True
 
 
 def test_cli_simulate_election_writes_files_and_prints_summary(tmp_path):
@@ -418,3 +457,28 @@ def test_cli_simulate_election_writes_files_and_prints_summary(tmp_path):
     )
     assert audit.returncode == 0, audit.stderr
     assert json.loads(audit.stdout)["valid"] is True
+
+
+def test_cli_simulate_election_quorum_exit_code(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    voters_file = tmp_path / "sim-voters.json"
+    ballots_file = tmp_path / "sim-ballots.json"
+    base = [
+        "simulate-election", "--voters", "10", "--choices", "3", "--seed", "7",
+        "--election-id", "1", "--turnout", "0.8",
+        "--voters-out", str(voters_file), "--ballots-out", str(ballots_file),
+    ]
+    # 8 of 10 vote: a quorum of 8 passes, a quorum of 9 fails the audit.
+    met = _run_cli(*base, "--quorum", "8", cwd=repo)
+    assert met.returncode == 0, met.stderr
+    summary = json.loads(met.stdout)
+    assert summary["quorum"] == 8
+    assert summary["quorum_met"] is True
+    assert summary["audit_valid"] is True
+    missed = _run_cli(*base, "--quorum", "9", cwd=repo)
+    assert missed.returncode == 1, missed.stderr
+    summary = json.loads(missed.stdout)
+    assert summary["quorum"] == 9
+    assert summary["quorum_met"] is False
+    assert summary["audit_valid"] is False
+    assert summary["audit_checks"]["quorum_met"] is False

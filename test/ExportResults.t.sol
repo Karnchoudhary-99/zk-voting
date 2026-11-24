@@ -119,6 +119,7 @@ contract ExportResultsTest is Test {
         assertEq(vm.parseJsonUint(readBack, ".tallies[1]"), 1);
         assertEq(vm.parseJsonUint(readBack, ".total_votes"), 3);
         assertEq(vm.parseJsonUint(readBack, ".winning_choice"), 0);
+        assertEq(vm.parseJsonUint(readBack, ".quorum"), 0);
         assertTrue(vm.parseJsonBool(readBack, ".finalized"));
         assertFalse(vm.parseJsonBool(readBack, ".cancelled"));
 
