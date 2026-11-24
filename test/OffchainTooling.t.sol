@@ -77,8 +77,7 @@ contract OffchainToolingTest is Test {
     ///   the alt_bn128 scalar field (pinned in the pytest suite as
     ///   `BOUND_0_W3` / `BOUND_1_W2`).
     function test_pythonBoundChoiceWeightMatchesOnChain() public pure {
-        uint256 scalarField =
-            21888242871839275222246405745257275088548364400416034343698204186575808495617;
+        uint256 scalarField = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
         uint256 bound03 = uint256(keccak256(abi.encode(uint256(0), uint256(3)))) % scalarField;
         assertEq(bound03, 2577630772108221013586040361252492008018693695147191812427360132165073972990);
         uint256 bound12 = uint256(keccak256(abi.encode(uint256(1), uint256(2)))) % scalarField;

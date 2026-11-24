@@ -30,8 +30,7 @@ contract ExportRoot is Script {
         uint256 count = vm.parseJsonUint(json, ".count");
         bytes32[] memory commitments = new bytes32[](count);
         for (uint256 i = 0; i < count; ++i) {
-            commitments[i] =
-                vm.parseJsonBytes32(json, string.concat(".voters[", vm.toString(i), "].commitment"));
+            commitments[i] = vm.parseJsonBytes32(json, string.concat(".voters[", vm.toString(i), "].commitment"));
         }
         MerkleWrapper wrapper = new MerkleWrapper();
         bytes32 root = wrapper.computeRoot(commitments);

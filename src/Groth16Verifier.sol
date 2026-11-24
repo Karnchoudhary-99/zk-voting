@@ -84,11 +84,12 @@ contract Groth16Verifier is IVerifier {
     }
 
     /// @inheritdoc IVerifier
-    function verifyProof(uint256[2] calldata a, uint256[2][2] calldata b, uint256[2] calldata c, uint256[] calldata input)
-        external
-        view
-        returns (bool valid)
-    {
+    function verifyProof(
+        uint256[2] calldata a,
+        uint256[2][2] calldata b,
+        uint256[2] calldata c,
+        uint256[] calldata input
+    ) external view returns (bool valid) {
         uint256 icLength = _ic.length;
         if (input.length != icLength - 1) {
             revert InvalidPublicInputLength(icLength - 1, input.length);
@@ -132,11 +133,7 @@ contract Groth16Verifier is IVerifier {
     }
 
     /// @notice G1 scalar multiplication via precompile 0x07.
-    function _scalarMul(G1Point memory p, uint256 scalar)
-        internal
-        view
-        returns (bool success, G1Point memory r)
-    {
+    function _scalarMul(G1Point memory p, uint256 scalar) internal view returns (bool success, G1Point memory r) {
         (bool ok, bytes memory out) = address(0x07).staticcall(abi.encodePacked(p.x, p.y, scalar));
         success = ok && out.length == 64;
         if (success) {

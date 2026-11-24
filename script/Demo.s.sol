@@ -213,9 +213,7 @@ contract Demo is Script {
             block.timestamp + 1 hours
         );
         console.log("ranked election:       ", rankedId);
-        require(
-            voting.electionMode(rankedId) == ZkVoting.VotingMode.Ranked, "demo: ranked election not ranked mode"
-        );
+        require(voting.electionMode(rankedId) == ZkVoting.VotingMode.Ranked, "demo: ranked election not ranked mode");
 
         uint256[] memory ranking1 = new uint256[](3);
         ranking1[0] = 1;
@@ -279,8 +277,7 @@ contract Demo is Script {
         );
         console.log("weighted election:     ", weightedId);
         require(
-            voting.electionMode(weightedId) == ZkVoting.VotingMode.Weighted,
-            "demo: weighted election not weighted mode"
+            voting.electionMode(weightedId) == ZkVoting.VotingMode.Weighted, "demo: weighted election not weighted mode"
         );
 
         bytes32 weightedNullifier1 = Identity.computeNullifier(0xB001, WEIGHTED_ELECTION_ID);

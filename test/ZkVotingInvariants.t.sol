@@ -69,9 +69,7 @@ contract ZkVotingInvariantsTest is Test {
             for (uint256 c = 0; c < tallies.length; ++c) {
                 assertEq(tallies[c], handler.ghostTallies(id, c), "tally != ghost tally");
                 if (handler.ghostIsRanked(id)) {
-                    assertLe(
-                        tallies[c], total * (tallies.length - 1), "ranked tally above totalVotes * (choices - 1)"
-                    );
+                    assertLe(tallies[c], total * (tallies.length - 1), "ranked tally above totalVotes * (choices - 1)");
                 } else if (handler.ghostIsWeighted(id)) {
                     assertLe(tallies[c], handler.ghostTotalWeight(id), "weighted tally above total weight cast");
                 } else {
@@ -81,9 +79,7 @@ contract ZkVotingInvariantsTest is Test {
             }
             if (handler.ghostIsRanked(id)) {
                 assertEq(
-                    sum,
-                    total * tallies.length * (tallies.length - 1) / 2,
-                    "ranked tallies do not sum to Borda total"
+                    sum, total * tallies.length * (tallies.length - 1) / 2, "ranked tallies do not sum to Borda total"
                 );
             } else if (handler.ghostIsApproval(id)) {
                 assertGe(sum, total, "approval tallies below totalVotes");
@@ -227,12 +223,9 @@ contract ZkVotingInvariantsTest is Test {
     function invariant_votingModeMatchesGhost() public view {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
-            uint256 expected = handler.ghostIsWeighted(id)
-                ? 3
-                : handler.ghostIsRanked(id) ? 2 : handler.ghostIsApproval(id) ? 1 : 0;
-            assertEq(
-                uint256(handler.voting().electionMode(id)), expected, "on-chain mode != ghost mode"
-            );
+            uint256 expected =
+                handler.ghostIsWeighted(id) ? 3 : handler.ghostIsRanked(id) ? 2 : handler.ghostIsApproval(id) ? 1 : 0;
+            assertEq(uint256(handler.voting().electionMode(id)), expected, "on-chain mode != ghost mode");
         }
     }
 
@@ -244,9 +237,7 @@ contract ZkVotingInvariantsTest is Test {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
             if (!handler.ghostFinalized(id)) continue;
-            assertGe(
-                handler.ghostTotalVotes(id), handler.ghostQuorum(id), "finalized election below quorum"
-            );
+            assertGe(handler.ghostTotalVotes(id), handler.ghostQuorum(id), "finalized election below quorum");
             assertTrue(handler.voting().quorumMet(id), "finalized election reports quorum unmet");
         }
     }
