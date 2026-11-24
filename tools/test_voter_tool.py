@@ -482,3 +482,115 @@ def test_cli_simulate_election_quorum_exit_code(tmp_path):
     assert summary["quorum_met"] is False
     assert summary["audit_valid"] is False
     assert summary["audit_checks"]["quorum_met"] is False
+
+
+def test_audit_ballots_approval_tallies_bits_and_counts_ballots():
+    result = audit_ballots(
+        [
+            {"nullifier": "0xaa", "choice": 0b101},
+            {"nullifier": "0xbb", "choice": 0b011},
+            {"nullifier": "0xcc", "choice": 0b001},
+        ],
+        3,
+        mode="approval",
+    )
+    assert result == {
+        "tallies": [3, 1, 1],
+        "total_votes": 3,
+        "winning_choice": 0,
+        "duplicate_nullifiers": [],
+        "invalid_choices": [],
+        "valid": True,
+    }
+    # Tallies sum to more than the ballot count in approval mode.
+    assert sum(result["tallies"]) == 5
+
+
+def test_audit_ballots_approval_flags_empty_and_out_of_range_masks():
+    result = audit_ballots(
+        [
+            {"nullifier": "0xaa", "choice": 0},
+            {"nullifier": "0xbb", "choice": 0b1000},
+            {"nullifier": "0xcc", "choice": 0b010},
+        ],
+        3,
+        mode="approval",
+    )
+    assert result["valid"] is False
+    assert result["invalid_choices"] == [0, 8]
+    assert result["tallies"] == [0, 1, 0]
+    assert result["total_votes"] == 1
+    with pytest.raises(ValueError, match="mode must be"):
+        audit_ballots([{"nullifier": "0xaa", "choice": 1}], 2, mode="ranked")
+
+
+def test_simulate_election_approval_mode_audits_and_counts_ballots():
+    result = simulate_election(10, 3, seed=7, election_id=1, turnout=0.8, mode="approval")
+    assert result["mode"] == "approval"
+    assert result["audit"]["valid"] is True
+    assert all(result["audit"]["checks"].values())
+    assert result["total_votes"] == 8
+    # Every ballot is a non-empty bitmask within the choice count.
+    assert all(1 <= b["choice"] < (1 << 3) for b in result["ballots"])
+    # Tallies recompute from the bitmasks, and total counts ballots.
+    recomputed = audit_ballots(result["ballots"], 3, mode="approval")
+    assert recomputed["tallies"] == result["tallies"]
+    assert recomputed["total_votes"] == result["total_votes"]
+    assert sum(recomputed["tallies"]) >= result["total_votes"]
+
+
+def test_audit_results_approval_mode_passes_and_wrong_mode_fails():
+    voters = generate_voter_set(5, seed=42)
+    ballots = [
+        {"nullifier": "0x" + compute_nullifier(int(voters[i]["nullifier_secret"], 16), 1).hex(), "choice": c}
+        for i, c in [(0, 0b101), (1, 0b011), (2, 0b001)]
+    ]
+    results = {
+        "election_id": 1,
+        "title": "Approval fixture",
+        "choices": ["A", "B", "C"],
+        "voter_root": "0x" + merkle_root(voter_commitments(voters)).hex(),
+        "tallies": [3, 1, 1],
+        "total_votes": 3,
+        "winning_choice": 0,
+        "finalized": True,
+        "cancelled": False,
+    }
+    report = audit_results(results, ballots, voters, election_id=1, mode="approval")
+    assert report["valid"] is True
+    # The same ballots audited as single-choice do not recompute:
+    # bitmask 5 is out of range for 3 choices.
+    wrong = audit_results(results, ballots, voters, election_id=1, mode="single")
+    assert wrong["valid"] is False
+    assert wrong["checks"]["no_invalid_choices"] is False
+
+
+def test_cli_simulate_election_approval_mode(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    voters_file = tmp_path / "sim-voters.json"
+    ballots_file = tmp_path / "sim-ballots.json"
+    run = _run_cli(
+        "simulate-election", "--voters", "10", "--choices", "3", "--seed", "7",
+        "--election-id", "1", "--turnout", "0.8", "--mode", "approval",
+        "--voters-out", str(voters_file), "--ballots-out", str(ballots_file),
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["mode"] == "approval"
+    assert summary["audit_valid"] is True
+    assert summary["ballots_cast"] == 8
+    assert summary["total_votes"] == 8
+    assert sum(summary["tallies"]) >= 8
+    # The written ballots audit cleanly only in approval mode.
+    ballots = json.loads(ballots_file.read_text(encoding="utf-8"))["ballots"]
+    approval = _run_cli(
+        "audit", "--ballots", str(ballots_file), "--choices", "3", "--mode", "approval", cwd=repo,
+    )
+    assert approval.returncode == 0, approval.stderr
+    assert json.loads(approval.stdout)["valid"] is True
+    single = _run_cli(
+        "audit", "--ballots", str(ballots_file), "--choices", "3", cwd=repo,
+    )
+    assert single.returncode == 1
+    assert json.loads(single.stdout)["valid"] is False
