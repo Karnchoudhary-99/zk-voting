@@ -92,6 +92,9 @@ contract ZkVotingHandler is Test {
     ///   and updated by every legal `setElectionVoterRoot` fix, so the
     ///   invariant can catch a root the contract changed without a fix.
     mapping(uint256 => bytes32) public ghostVoterRoot;
+    /// @notice electionId => attested (ghost copy of the one-shot
+    ///   `attestResults` anchor).
+    mapping(uint256 => bool) public ghostAttested;
 
     /// @notice Number of elections created.
     uint256 public electionsCreated;
@@ -467,6 +470,22 @@ contract ZkVotingHandler is Test {
         for (uint256 c = 0; c < choiceCount; ++c) {
             ghostFinalTallies[electionId][c] = ghostTallies[electionId][c];
         }
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Anchor a finalized election's result on-chain (no-op
+    ///   unless the election is finalized and not yet attested).
+    /// @dev One-shot: the attestation hashes the finalized state,
+    ///   which is immutable, so there is nothing to re-attest.
+    function attestResults(uint256 seed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (seed % electionsCreated);
+        if (!ghostFinalized[electionId]) return;
+        if (ghostAttested[electionId]) return;
+        voting.attestResults(electionId);
+        ghostAttested[electionId] = true;
         unchecked {
             ++actionsTaken;
         }

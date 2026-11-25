@@ -97,6 +97,19 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   election closes, `votingStart`/`votingEnd` bound the ballot window,
 ///   and `finalize` may only run after `votingEnd`. The authority calls
 ///   `finalize` once; after that the results are immutable.
+///
+///   After finalization the authority may anchor the result on-chain
+///   with `attestResults`: it stores `keccak256(abi.encode(electionId,
+///   mode, voterRoot, tallies, totalVotes, winningChoice, quorum))`,
+///   the exact hash the off-chain tool recomputes from the exported
+///   result (`tools/voter_tool.py: compute_attestation_hash`). The
+///   attestation is evidence, not proof — a compromised operator key
+///   could attest a wrong result — but it binds the published result
+///   to the chain: anyone holding the export can check the hash
+///   matches the anchor, and a tampered export fails the check. The
+///   attestation is one-shot (a second call reverts) because the
+///   finalized state it hashes can never change, so there is nothing
+///   legitimate to re-attest.
 contract ZkVoting is Ownable {
     /// @notice Minimum number of choices in an election.
     uint256 public constant MIN_CHOICES = 2;
@@ -162,6 +175,14 @@ contract ZkVoting is Ownable {
     ///   trusting the operator's off-chain copy.
     mapping(uint256 => uint256[]) private _rankedBallots;
 
+    /// @notice On-chain results attestation per election
+    ///   (`attestResults`): the hash of the finalized result, or
+    ///   `bytes32(0)` when the election has not been attested. The
+    ///   attestation is written once, after finalization, and the
+    ///   finalized state it hashes is immutable — so a stored hash
+    ///   can never go stale.
+    mapping(uint256 => bytes32) private _attestations;
+
     event ElectionCreated(
         uint256 indexed electionId,
         string title,
@@ -174,6 +195,7 @@ contract ZkVoting is Ownable {
     event WeightedBallotCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 choice, uint256 weight);
     event ElectionFinalized(uint256 indexed electionId, uint256 winningChoice, uint256 winningVotes);
     event ElectionCancelled(uint256 indexed electionId);
+    event ResultsAttested(uint256 indexed electionId, bytes32 indexed resultsHash);
     event VotingWindowExtended(uint256 indexed electionId, uint256 newVotingEnd);
     event VerifierUpdated(address indexed verifier);
     event ElectionVerifierUpdated(uint256 indexed electionId, address indexed verifier);
@@ -202,6 +224,8 @@ contract ZkVoting is Ownable {
     error ZeroWeight(uint256 electionId);
     error NoBallots(uint256 electionId);
     error BallotIndexOutOfRange(uint256 electionId, uint256 index);
+    error NotFinalized(uint256 electionId);
+    error ResultsAlreadyAttested(uint256 electionId);
 
     constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
         if (address(verifier_) == address(0) || address(nullifierRegistry_) == address(0)) revert ZeroAddress();
@@ -562,6 +586,63 @@ contract ZkVoting is Ownable {
         election.finalized = true;
         uint256 winner = _winningChoice(election);
         emit ElectionFinalized(electionId, winner, election.tallies[winner]);
+    }
+
+    /// @notice Anchor a finalized election's result on-chain.
+    /// @dev Owner-only, once, after `finalize`: stores the hash of
+    ///   the finalized result (see `computeAttestationHash`) and
+    ///   emits it, so anyone holding the exported result can check
+    ///   it against the chain. One-shot because the finalized state
+    ///   it hashes is immutable — a second attestation would hash
+    ///   the same state and prove nothing new. Attesting before
+    ///   finalization reverts (`NotFinalized`): the tally is still
+    ///   moving, so there is no result to anchor yet.
+    function attestResults(uint256 electionId) external onlyOwner {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (!election.finalized) revert NotFinalized(electionId);
+        if (_attestations[electionId] != bytes32(0)) revert ResultsAlreadyAttested(electionId);
+        bytes32 resultsHash = computeAttestationHash(
+            electionId,
+            uint8(election.mode),
+            election.voterRoot,
+            election.tallies,
+            election.totalVotes,
+            _winningChoice(election),
+            election.quorum
+        );
+        _attestations[electionId] = resultsHash;
+        emit ResultsAttested(electionId, resultsHash);
+    }
+
+    /// @notice The attestation hash of a finalized result.
+    /// @dev `keccak256(abi.encode(electionId, mode, voterRoot,
+    ///   tallies, totalVotes, winningChoice, quorum))` — the mode
+    ///   is the `VotingMode` enum value (0 single, 1 approval,
+    ///   2 ranked, 3 weighted) and the tallies are the finalized
+    ///   on-chain tallies, so the hash binds the result to the exact
+    ///   rules it was counted under and the voter set it was counted
+    ///   from. The off-chain tool mirrors this layout exactly (see
+    ///   `tools/voter_tool.py: compute_attestation_hash`), and the
+    ///   export carries the mode and the stored hash so the auditor
+    ///   can recompute and compare without touching the chain.
+    function computeAttestationHash(
+        uint256 electionId,
+        uint8 mode,
+        bytes32 voterRoot,
+        uint256[] memory tallies,
+        uint256 totalVotes,
+        uint256 winningChoice,
+        uint256 quorum
+    ) public pure returns (bytes32) {
+        return keccak256(abi.encode(electionId, mode, voterRoot, tallies, totalVotes, winningChoice, quorum));
+    }
+
+    /// @notice One election's stored results attestation, or
+    ///   `bytes32(0)` when it has not been attested yet.
+    function attestationOf(uint256 electionId) external view returns (bytes32) {
+        if (_elections[electionId].votingEnd == 0) revert ElectionNotFound(electionId);
+        return _attestations[electionId];
     }
 
     /// @notice Cancel an election before it finalizes.

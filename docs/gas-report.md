@@ -9,7 +9,7 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 12,680 | 13,008 | 11,896 |
+| ZkVoting | 13,625 | 13,953 | 10,951 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
 | MockVerifier | 1,310 | 1,419 | 23,266 |
@@ -27,9 +27,9 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**4,457,202 gas** in one script run. (`ZkVoting` grew by 1,452 bytes
-of runtime with the stored ranked ballots and the IRV view;
-deployment is up ~291k gas from the pre-IRV 4,166,020.)
+**4,646,720 gas** in one script run. (`ZkVoting` grew by 945 bytes
+of runtime with the results-attestation storage and hash; deployment
+is up ~190k gas from the pre-attestation 4,457,202.)
 
 ## Happy-path calls
 
@@ -60,13 +60,14 @@ included), so treat them as upper bounds on the call itself:
 | Weighted winner by weight, not ballots | `test_weightedWinnerIsHighestWeightNotMostBallots` | 1,061,121 |
 | Quorum counts ballots, not weight | `test_quorumCountsBallotsNotWeight` | 1,037,763 |
 | Fix an election's voter root before it opens | `test_fixRootBeforeOpenUpdatesRoot` | 275,502 |
+| Attest a finalized result (2 ballots, hash stored) | `test_attestStoresHashOfFinalizedResult` | 631,709 |
 | Ballot after a root fix verifies against the new root | `test_ballotAfterFixVerifiesAgainstNewRoot` | 488,718 |
 | Register a voter | `test_registerMarksVoterRegistered` | 85,074 |
 | Spend a nullifier | `test_spendMarksNullifierSpent` | 62,891 |
 
 ## Invariant fuzz cost
 
-`ZkVotingInvariantsTest`: 15 invariants, 256 runs x depth 100
+`ZkVotingInvariantsTest`: 16 invariants, 256 runs x depth 100
 (25,600 handler calls per invariant, 0 reverts). Full suite runs in
 ~80s locally; the invariant suite dominates that time, as expected
 for stateful fuzzing.
