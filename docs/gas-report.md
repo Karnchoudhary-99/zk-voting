@@ -9,7 +9,7 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 11,228 | 11,556 | 13,348 |
+| ZkVoting | 12,680 | 13,008 | 11,896 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
 | MockVerifier | 1,310 | 1,419 | 23,266 |
@@ -27,9 +27,9 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**4,166,020 gas** in one script run. (`ZkVoting` grew by 354 bytes
-of runtime with the voter-root fix; deployment is up
-~71k gas from the pre-fix 4,095,033.)
+**4,457,202 gas** in one script run. (`ZkVoting` grew by 1,452 bytes
+of runtime with the stored ranked ballots and the IRV view;
+deployment is up ~291k gas from the pre-IRV 4,166,020.)
 
 ## Happy-path calls
 
@@ -51,9 +51,10 @@ included), so treat them as upper bounds on the call itself:
 | Create approval election | `test_createApprovalElectionPinsMode` | 541,084 |
 | Cast an approval ballot (MockVerifier) | `test_castApprovalVoteTalliesEachApprovedChoice` | 551,310 |
 | Finalize approval election (3 ballots) | `test_approvalFinalizeWinnerIsMostApprovals` | 675,892 |
-| Create ranked election | `test_createRankedElectionPinsMode` | 541,150 |
-| Cast a ranked ballot (MockVerifier) | `test_castRankedVoteScoresBordaPoints` | 553,266 |
-| Finalize ranked election (3 ballots) | `test_rankedFinalizeWinnerIsHighestBordaScore` | 682,173 |
+| Create ranked election | `test_createRankedElectionPinsMode` | 541,128 |
+| Cast a ranked ballot (MockVerifier) | `test_castRankedVoteScoresBordaPoints` | 597,689 |
+| Finalize ranked election (3 ballots) | `test_rankedFinalizeWinnerIsHighestBordaScore` | 771,642 |
+| Instant-runoff winner (5 ballots, 2 rounds) | `test_irvCanDisagreeWithBorda` | 885,117 |
 | Create weighted election | `test_createWeightedElectionPinsMode` | 541,129 |
 | Cast a weighted ballot (MockVerifier) | `test_castWeightedVoteTalliesByWeight` | 638,357 |
 | Weighted winner by weight, not ballots | `test_weightedWinnerIsHighestWeightNotMostBallots` | 1,061,121 |
@@ -65,7 +66,7 @@ included), so treat them as upper bounds on the call itself:
 
 ## Invariant fuzz cost
 
-`ZkVotingInvariantsTest`: 14 invariants, 256 runs x depth 100
+`ZkVotingInvariantsTest`: 15 invariants, 256 runs x depth 100
 (25,600 handler calls per invariant, 0 reverts). Full suite runs in
 ~80s locally; the invariant suite dominates that time, as expected
 for stateful fuzzing.

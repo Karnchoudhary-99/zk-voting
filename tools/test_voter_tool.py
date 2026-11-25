@@ -23,6 +23,7 @@ from voter_tool import (  # noqa: E402
     audit_results,
     bind_choice_weight,
     compute_commitment,
+    compute_irv,
     compute_receipt,
     compute_nullifier,
     compute_weighted_leaf,
@@ -36,6 +37,7 @@ from voter_tool import (  # noqa: E402
     receipt_for_ballot,
     save_voter_set,
     simulate_election,
+    unpack_ranking,
     verify_proof,
     voter_commitments,
     voter_weighted_leaves,
@@ -1072,3 +1074,109 @@ def test_cli_plan_election_writes_plan_and_forge_command(tmp_path):
     assert plan["voter_root"] == "0x" + merkle_root(voter_commitments(voters)).hex()
     assert plan["voting_end"] > plan["voting_start"]
     assert "forge script script/CreateElection.s.sol" in plan["forge_command"]
+
+
+def _ranked_ballots(rankings):
+    return [{"nullifier": "0x%02x" % (i + 1), "choice": list(ranking)} for i, ranking in enumerate(rankings)]
+
+
+def test_pack_unpack_ranking_round_trips():
+    for ranking in ([0, 1, 2], [2, 0, 1], [1, 2, 0], [3, 2, 1, 0]):
+        assert unpack_ranking(pack_ranking(ranking), len(ranking)) == ranking
+    assert pack_ranking([2, 0, 1]) == 258
+    assert unpack_ranking(258, 3) == [2, 0, 1]
+    with pytest.raises(ValueError, match="not a permutation"):
+        unpack_ranking(0, 3)  # [0, 0, 0]
+    with pytest.raises(ValueError, match="does not fit"):
+        unpack_ranking(1 << 12, 3)  # a 4th nibble for 3 choices
+
+
+def test_compute_irv_majority_first_round():
+    ballots = _ranked_ballots([[0, 1, 2], [0, 2, 1], [1, 0, 2]])
+    result = compute_irv(ballots, 3)
+    assert result == {"winner": 0, "rounds": 1, "round_counts": [[2, 1, 0]]}
+
+
+def test_compute_irv_elimination_and_tie_break():
+    # One first-preference vote each: no majority, and the tie for
+    # lowest is broken by eliminating the highest-index choice
+    # (Green, 2); its ballot flows to Red, who wins 2-1 in round 2.
+    ballots = _ranked_ballots([[0, 1, 2], [1, 2, 0], [2, 0, 1]])
+    result = compute_irv(ballots, 3)
+    assert result["winner"] == 0
+    assert result["rounds"] == 2
+    assert result["round_counts"] == [[1, 1, 1], [2, 1, 0]]
+
+
+def test_compute_irv_disagrees_with_borda():
+    # Red > Blue > Green x2, Blue > Green > Red x2, Green > Red > Blue x1.
+    # Borda gives Blue 6 points (the finalized winner); IRV eliminates
+    # Green in round 1 and Red wins 3-2 in round 2.
+    ballots = _ranked_ballots([[0, 1, 2], [0, 1, 2], [1, 2, 0], [1, 2, 0], [2, 0, 1]])
+    assert audit_ballots(ballots, 3, mode="ranked")["winning_choice"] == 1
+    result = compute_irv(ballots, 3)
+    assert result["winner"] == 0
+    assert result["rounds"] == 2
+    assert result["round_counts"] == [[2, 2, 1], [3, 2, 0]]
+
+
+def test_compute_irv_accepts_packed_ballots():
+    listed = _ranked_ballots([[0, 1, 2], [0, 1, 2], [1, 2, 0], [1, 2, 0], [2, 0, 1]])
+    packed = [
+        {"nullifier": b["nullifier"], "choice": pack_ranking(b["choice"])} for b in listed
+    ]
+    assert compute_irv(packed, 3) == compute_irv(listed, 3)
+
+
+def test_compute_irv_rejects_bad_input():
+    with pytest.raises(ValueError, match="at least one ballot"):
+        compute_irv([], 3)
+    with pytest.raises(ValueError, match="at least 2 choices"):
+        compute_irv(_ranked_ballots([[0, 1]]), 1)
+    with pytest.raises(ValueError, match="not a permutation"):
+        compute_irv(_ranked_ballots([[0, 0, 1]]), 3)
+    with pytest.raises(ValueError, match="not a permutation"):
+        compute_irv([{"nullifier": "0x01", "choice": 0}], 3)  # packed [0,0,0]
+    with pytest.raises(ValueError, match="ranking list or a packed int"):
+        compute_irv([{"nullifier": "0x01", "choice": "Red"}], 3)
+
+
+def test_simulate_ranked_carries_irv_winner():
+    result = simulate_election(10, 3, seed=7, election_id=1, turnout=1.0, mode="ranked")
+    assert "irv" in result
+    assert result["irv"] == compute_irv(result["ballots"], 3)
+    assert result["irv"]["winner"] in (0, 1, 2)
+    # Non-ranked simulations carry no IRV winner.
+    assert "irv" not in simulate_election(10, 3, seed=7, election_id=1, mode="single")
+    # A simulation with no ballots at all carries none either.
+    assert "irv" not in simulate_election(5, 3, seed=3, election_id=1, turnout=0.0, mode="ranked")
+
+
+def test_cli_irv_prints_winner_and_rounds(tmp_path):
+    ballots_file = tmp_path / "ballots.json"
+    ballots_file.write_text(
+        json.dumps({"ballots": _ranked_ballots([[0, 1, 2], [0, 1, 2], [1, 2, 0], [1, 2, 0], [2, 0, 1]])}),
+        encoding="utf-8",
+    )
+    run = _run_cli("irv", "--ballots", str(ballots_file), "--choices", "3", cwd=Path(__file__).resolve().parent.parent)
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout)
+    assert result["winner"] == 0
+    assert result["rounds"] == 2
+    assert result["round_counts"] == [[2, 2, 1], [3, 2, 0]]
+
+
+def test_cli_simulate_ranked_prints_irv_winner(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    voters_file = tmp_path / "sim-voters.json"
+    ballots_file = tmp_path / "sim-ballots.json"
+    run = _run_cli(
+        "simulate-election", "--voters", "10", "--choices", "3", "--seed", "7",
+        "--mode", "ranked", "--voters-out", str(voters_file), "--ballots-out", str(ballots_file),
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["irv_winner"] in (0, 1, 2)
+    assert summary["irv_rounds"] >= 1
+    assert len(summary["irv_round_counts"]) == summary["irv_rounds"]
