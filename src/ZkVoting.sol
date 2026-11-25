@@ -118,6 +118,10 @@ contract ZkVoting is Ownable {
     ///   carried as a bitmask (bit i = choice i approved).
     ///   Ranked: one ballot ranks every choice (a permutation), and
     ///   each choice scores Borda points (n - 1 for first, 0 for last).
+    ///   The ballot's packed ranking is also stored, so the
+    ///   instant-runoff winner can be recomputed on demand
+    ///   (`irvWinner`) — a second opinion that can disagree with the
+    ///   Borda winner, which stays the finalized result.
     ///   Weighted: one ballot votes for exactly one choice, counted at
     ///   the voter's weight; tallies are weighted sums.
     enum VotingMode {
@@ -148,6 +152,15 @@ contract ZkVoting is Ownable {
 
     mapping(uint256 => Election) private _elections;
     uint256 private _nextElectionId = 1;
+
+    /// @notice Packed rankings cast in each ranked election, in cast
+    ///   order (one uint256 per ballot, 4 bits per rank position, top
+    ///   rank in the lowest nibble — the same packing `castRankedVote`
+    ///   binds into the proof). Only ranked elections have entries;
+    ///   the ballots are the record `irvWinner` recomputes from, so
+    ///   an auditor can replay the instant-runoff count without
+    ///   trusting the operator's off-chain copy.
+    mapping(uint256 => uint256[]) private _rankedBallots;
 
     event ElectionCreated(
         uint256 indexed electionId,
@@ -187,6 +200,8 @@ contract ZkVoting is Ownable {
     error InvalidApprovals(uint256 approvals);
     error InvalidRanking();
     error ZeroWeight(uint256 electionId);
+    error NoBallots(uint256 electionId);
+    error BallotIndexOutOfRange(uint256 electionId, uint256 index);
 
     constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
         if (address(verifier_) == address(0) || address(nullifierRegistry_) == address(0)) revert ZeroAddress();
@@ -236,6 +251,9 @@ contract ZkVoting is Ownable {
     /// @dev Same rules as `createElection`, except each ballot ranks
     ///   every choice (see `castRankedVote`) and the tallies are Borda
     ///   scores. The mode is fixed at creation and never changes.
+    ///   Every ranked ballot's packed ranking is stored on-chain, so
+    ///   `irvWinner` can recompute the instant-runoff winner from the
+    ///   ballots themselves at any time.
     function createRankedElection(
         string calldata title,
         string[] calldata choices,
@@ -408,7 +426,9 @@ contract ZkVoting is Ownable {
     ///   position, top rank in the lowest nibble), so the proof binds
     ///   the ballot to the exact ranking. A ranking that is short,
     ///   repeats a choice, or names an out-of-range choice reverts
-    ///   (`InvalidRanking`).
+    ///   (`InvalidRanking`). The packed ranking is also stored
+    ///   on-chain (see `rankedBallotAt`) so the instant-runoff winner
+    ///   can be recomputed from the ballots later (`irvWinner`).
     function castRankedVote(
         uint256 electionId,
         bytes32 nullifier,
@@ -434,6 +454,7 @@ contract ZkVoting is Ownable {
         if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
 
         nullifierRegistry.spendNullifier(electionId, nullifier);
+        _rankedBallots[electionId].push(packed);
         uint256 n = election.choices.length;
         for (uint256 i = 0; i < n; ++i) {
             unchecked {
@@ -685,6 +706,98 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         return election.totalVotes >= election.quorum;
+    }
+
+    /// @notice How many ranked ballots one ranked election holds.
+    /// @dev The count always equals `totalVotes` for a ranked
+    ///   election — one stored ballot per cast ballot — so an auditor
+    ///   can check nothing was dropped before replaying the IRV count.
+    function rankedBallotCount(uint256 electionId) external view returns (uint256) {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.mode != VotingMode.Ranked) revert WrongVotingMode(electionId);
+        return _rankedBallots[electionId].length;
+    }
+
+    /// @notice One stored ranked ballot, packed (4 bits per rank
+    ///   position, top rank in the lowest nibble).
+    /// @dev The packing is the same value `castRankedVote` binds into
+    ///   the proof's fourth public input, so a ballot fetched here
+    ///   can be checked against the `BallotCast` event directly.
+    function rankedBallotAt(uint256 electionId, uint256 index) external view returns (uint256 packedRanking) {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.mode != VotingMode.Ranked) revert WrongVotingMode(electionId);
+        if (index >= _rankedBallots[electionId].length) revert BallotIndexOutOfRange(electionId, index);
+        return _rankedBallots[electionId][index];
+    }
+
+    /// @notice Instant-runoff winner of a ranked election, recomputed
+    ///   from the stored ballots.
+    /// @dev A read-only second opinion on a ranked election: the
+    ///   finalized winner (`results`) is still the Borda winner, and
+    ///   the two can disagree — Borda rewards broad second-preference
+    ///   support, IRV rewards first-preference majorities. Each round
+    ///   counts every ballot's top surviving choice; a choice with
+    ///   more than half the ballots wins. Otherwise the lowest-tally
+    ///   choice is eliminated and the round repeats, with the
+    ///   eliminated choice's ballots flowing to their next surviving
+    ///   preference. Ties for lowest are broken by eliminating the
+    ///   highest-index choice among the tied lowest, so the result is
+    ///   deterministic for a fixed ballot set. `rounds` is the number
+    ///   of counting rounds run (1 when a choice wins a first-round
+    ///   majority). Reverts when the election has no ballots yet
+    ///   (`NoBallots`) or is not a ranked election (`WrongVotingMode`).
+    ///   Gas note: this is a view over every stored ballot, so it is
+    ///   for operators and auditors calling off-chain, not for
+    ///   on-chain finalization — a very large ranked election would
+    ///   be expensive to replay inside a transaction.
+    function irvWinner(uint256 electionId) external view returns (uint256 winner, uint256 rounds) {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.mode != VotingMode.Ranked) revert WrongVotingMode(electionId);
+        uint256 total = election.totalVotes;
+        if (total == 0) revert NoBallots(electionId);
+        uint256 n = election.choices.length;
+        uint256[] storage ballots = _rankedBallots[electionId];
+        bool[] memory eliminated = new bool[](n);
+        uint256[] memory counts = new uint256[](n);
+        uint256 remaining = n;
+        while (true) {
+            ++rounds;
+            for (uint256 i = 0; i < n; ++i) {
+                counts[i] = 0;
+            }
+            for (uint256 b = 0; b < ballots.length; ++b) {
+                uint256 packed = ballots[b];
+                for (uint256 r = 0; r < n; ++r) {
+                    uint256 choice = (packed >> (4 * r)) & 0xF;
+                    if (!eliminated[choice]) {
+                        ++counts[choice];
+                        break;
+                    }
+                }
+            }
+            for (uint256 i = 0; i < n; ++i) {
+                if (!eliminated[i] && counts[i] * 2 > total) return (i, rounds);
+            }
+            uint256 lowest = type(uint256).max;
+            uint256 victim;
+            for (uint256 i = 0; i < n; ++i) {
+                if (eliminated[i]) continue;
+                if (counts[i] <= lowest) {
+                    lowest = counts[i];
+                    victim = i;
+                }
+            }
+            eliminated[victim] = true;
+            --remaining;
+            if (remaining == 1) {
+                for (uint256 i = 0; i < n; ++i) {
+                    if (!eliminated[i]) return (i, rounds);
+                }
+            }
+        }
     }
 
     /// @notice Number of elections created so far.
