@@ -88,6 +88,10 @@ contract ZkVotingHandler is Test {
     mapping(uint256 => uint256) public ghostTotalWeight;
     /// @notice electionId => minimum-turnout quorum (ghost copy, 0 = none).
     mapping(uint256 => uint256) public ghostQuorum;
+    /// @notice electionId => voter root (ghost copy). Set at creation
+    ///   and updated by every legal `setElectionVoterRoot` fix, so the
+    ///   invariant can catch a root the contract changed without a fix.
+    mapping(uint256 => bytes32) public ghostVoterRoot;
 
     /// @notice Number of elections created.
     uint256 public electionsCreated;
@@ -234,8 +238,8 @@ contract ZkVotingHandler is Test {
         bytes32 root = Merkle.computeRoot(leaves);
         // A third of elections open 6 hours in the future, so the
         // fuzz also exercises pre-open actions (notably
-        // setElectionVerifier, which the contract only allows before
-        // the window opens).
+        // setElectionVerifier and setElectionVoterRoot, which the
+        // contract only allows before the window opens).
         uint256 start = block.timestamp + (seed % 3 == 0 ? 6 hours : 0);
         uint256 end = start + 1 days;
         // Half the elections pin verifierB explicitly, so the fuzz
@@ -267,6 +271,7 @@ contract ZkVotingHandler is Test {
         ghostUsesVerifierB[electionId] = useB;
         ghostElectionVerifier[electionId] = address(useB ? verifierB : verifier);
         ghostQuorum[electionId] = 0;
+        ghostVoterRoot[electionId] = root;
         unchecked {
             ++electionsCreated;
             ++actionsTaken;
@@ -545,6 +550,43 @@ contract ZkVotingHandler is Test {
         voting.setElectionVerifier(electionId, useB ? IVerifier(address(verifierB)) : IVerifier(address(verifier)));
         ghostUsesVerifierB[electionId] = useB;
         ghostElectionVerifier[electionId] = address(useB ? verifierB : verifier);
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Fix one not-yet-open election's voter root to include a
+    ///   voter registered after the election was created.
+    /// @dev No-op unless the election exists, voting has not started
+    ///   yet, and some registered identity is missing from the
+    ///   election's snapshot — elections snapshot every registered
+    ///   voter at creation, so a missing voter must have registered
+    ///   afterwards. The new leaf is appended (weighted leaf for
+    ///   weighted elections), the root is recomputed from the ghost
+    ///   leaves, and the ghost root follows the fix — the snapshot
+    ///   invariant then re-verifies the new root from the leaves.
+    function setElectionVoterRoot(uint256 seed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (seed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (block.timestamp >= electionVotingStart[electionId]) return;
+        bytes32 missing = bytes32(0);
+        for (uint256 i = 0; i < IDENTITY_COUNT; ++i) {
+            bytes32 commitment = identityCommitment(i);
+            if (!ghostRegistered[commitment]) continue;
+            if (_inSnapshot(electionId, commitment)) continue;
+            missing = commitment;
+            break;
+        }
+        if (missing == bytes32(0)) return;
+        bytes32 leaf =
+            ghostIsWeighted[electionId] ? Identity.computeWeightedLeaf(missing, ghostWeight[missing]) : missing;
+        electionVoters[electionId].push(missing);
+        electionLeaves[electionId].push(leaf);
+        bytes32 root = Merkle.computeRoot(electionLeaves[electionId]);
+        voting.setElectionVoterRoot(electionId, root);
+        ghostVoterRoot[electionId] = root;
         unchecked {
             ++actionsTaken;
         }

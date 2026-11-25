@@ -41,6 +41,9 @@ The two roots must match. If they do not, stop — the tool and the
 contracts disagree, and an election created with the wrong root
 admits nobody. (The mismatch would also be caught by
 `test/OffchainTooling.t.sol`, which pins the tool to the contracts.)
+If the election is already created but has not opened yet, fix the
+root instead of starting over: `setElectionVoterRoot(electionId,
+newRoot)` (or `script/FixVoterRoot.s.sol`) — see step 5.
 
 ## 3. Create the election
 
@@ -164,7 +167,16 @@ the weighted ballots from `WeightedBallotCast` for the audit.
   end later (owner-only, forward-only, only while voting is open).
   This is also the recovery when `finalize` will fail on quorum:
   extend, collect more ballots, then finalize.
-- **Something is wrong** (wrong root, wrong choices, wrong window):
+- **Wrong voter root** (stale voter set, a voter registered after
+  the snapshot, a revoked voter still in the root): if the election
+  has not opened yet, fix it — `setElectionVoterRoot(electionId,
+  newRoot)`, or `ELECTION_ID=… VOTER_ROOT=0x… forge script
+  script/FixVoterRoot.s.sol` (add `ZKVOTING=0x…` for a live
+  deployment). Cross-check the new root against the voter set first
+  (step 2): the contract only rejects a zero root. Once voting has
+  opened the root is frozen and the fix reverts — then cancel (below)
+  and start over.
+- **Something else is wrong** (wrong choices, wrong window):
   `cancelElection(electionId)` stops the election. It is one-way —
   no further ballots, no finalize. Announce the cancellation and
   start over at step 3 with a new election id.

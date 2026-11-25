@@ -40,6 +40,11 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      votes Blue, voter 3 (weight 1) votes Red, and Red wins with
 ///      4 weighted votes from 3 ballots — the heavy voter's single
 ///      ballot outweighs the two lighter ones' split.
+///   10. a voter-root fix: a fifth election is created from a stale
+///      two-voter root, the authority fixes it to the full
+///      three-voter root with `setElectionVoterRoot` before it
+///      opens, and the voter the stale root left out casts a ballot
+///      — Red wins 1-0 from that single ballot.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -48,6 +53,7 @@ contract Demo is Script {
     uint256 internal constant APPROVAL_ELECTION_ID = 2;
     uint256 internal constant RANKED_ELECTION_ID = 3;
     uint256 internal constant WEIGHTED_ELECTION_ID = 4;
+    uint256 internal constant ROOT_FIX_ELECTION_ID = 5;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -147,6 +153,10 @@ contract Demo is Script {
         // Weighted election over the same voters: each ballot counts
         // at its weight, and the tallies are weighted sums.
         _weightedDemo(voting, nullifiers);
+
+        // Voter-root fix: an election created from a stale root gets
+        // corrected before it opens, and the left-out voter votes.
+        _rootFixDemo(voting, nullifiers, voterRoot);
 
         vm.stopBroadcast();
     }
@@ -296,5 +306,52 @@ contract Demo is Script {
         console.log("weighted total votes:  ", total);
         console.log("weighted winner:       ", winner);
         console.log("weighted finalized:    ", finalized);
+    }
+
+    /// @notice Voter-root-fix half of the demo, split out for the same
+    ///   stack reason as `_approvalDemo`: the election is created from
+    ///   a stale root over only the first two voters, the authority
+    ///   fixes it to the full three-voter root before the window
+    ///   opens, and voter 3 — the one the stale root left out — casts
+    ///   the election's only ballot for Red. Fixing after the window
+    ///   opened would revert, so the demo fixes first and warps after.
+    function _rootFixDemo(ZkVoting voting, NullifierRegistry nullifiers, bytes32 voterRoot) internal {
+        bytes32[] memory stale = new bytes32[](2);
+        stale[0] = Identity.computeCommitment(0xA11CE, 0xB001);
+        stale[1] = Identity.computeCommitment(0xB0B5, 0xB002);
+        bytes32 staleRoot = Merkle.computeRoot(stale);
+        require(staleRoot != voterRoot, "demo: stale root equals the full root");
+
+        string[] memory choices = new string[](2);
+        choices[0] = "Red Rover";
+        choices[1] = "Blue Rover";
+        uint256 rootFixId = voting.createElection(
+            "Best Mars Rover - root fix",
+            choices,
+            staleRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        console.log("root-fix election:     ", rootFixId);
+        require(rootFixId == ROOT_FIX_ELECTION_ID, "demo: root-fix election id drifted");
+
+        voting.setElectionVoterRoot(ROOT_FIX_ELECTION_ID, voterRoot);
+        console.log("root fixed before open");
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        bytes32 nullifier3 = Identity.computeNullifier(0xB003, ROOT_FIX_ELECTION_ID);
+        voting.castVote(ROOT_FIX_ELECTION_ID, nullifier3, 0, proofA, proofB, proofC);
+        console.log("root-fix ballots:      ", nullifiers.spentCount(ROOT_FIX_ELECTION_ID));
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(ROOT_FIX_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(ROOT_FIX_ELECTION_ID);
+        console.log("root-fix tally Red:    ", tallies[0]);
+        console.log("root-fix tally Blue:   ", tallies[1]);
+        console.log("root-fix total votes:  ", total);
+        console.log("root-fix winner:       ", winner);
+        console.log("root-fix finalized:    ", finalized);
     }
 }

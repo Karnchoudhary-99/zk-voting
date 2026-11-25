@@ -26,7 +26,12 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///   - finalization is one-way: finalized tallies never change;
 ///   - the winner is always the first choice with the highest tally;
 ///   - the voter registry enumerates exactly the ghost set, in order;
-///   - every election's voter root is the snapshot taken at creation;
+///   - every election's voter root is the snapshot taken at creation,
+///     extended only before voting opens by `setElectionVoterRoot`
+///     fixes (a fix only ever adds a voter registered after
+///     creation, and the ghost leaves track every fix);
+///   - every election's on-chain voter root always matches the ghost
+///     root, so no root changes once voting has opened;
 ///   - nullifiers are scoped per election: spending one in election A
 ///     never marks it spent in election B;
 ///   - cancellation is terminal: a cancelled election never finalizes
@@ -137,6 +142,9 @@ contract ZkVotingInvariantsTest is Test {
     /// @dev The snapshot is over the election's leaves: bare commitments
     ///   for single/approval/ranked elections, weighted leaves for
     ///   weighted ones — the handler records the actual root inputs.
+    ///   A `setElectionVoterRoot` fix before voting opens appends a
+    ///   voter registered after creation to the ghost leaves, so the
+    ///   invariant re-verifies the new root from the updated leaves.
     function invariant_voterRootIsCreationSnapshot() public view {
         uint256 elections = handler.electionsCreated();
         for (uint256 id = 1; id <= elections; ++id) {
@@ -202,6 +210,19 @@ contract ZkVotingInvariantsTest is Test {
                 handler.ghostElectionVerifier(id),
                 "on-chain verifier != ghost pin"
             );
+        }
+    }
+
+    /// @notice Every election's on-chain voter root matches the ghost root.
+    /// @dev The root is set at creation and may only change before the
+    ///   window opens via `setElectionVoterRoot`, so the ghost tracks
+    ///   every legal change; any drift means the contract changed a
+    ///   root it should have frozen.
+    function invariant_electionVoterRootMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            (,, bytes32 root,,,,,,,) = handler.voting().getElection(id);
+            assertEq(root, handler.ghostVoterRoot(id), "on-chain voter root != ghost root");
         }
     }
 

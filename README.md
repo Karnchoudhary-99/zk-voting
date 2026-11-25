@@ -23,6 +23,7 @@ a counter.
 - [x] Approval voting (bitmask ballots, per-election mode, fuzz + tooling)
 - [x] Ranked-choice voting (Borda count, per-election mode, fuzz + tooling)
 - [x] Weighted voting (weight per voter, weighted tallies, fuzz + tooling)
+- [x] Pre-open voter-root fix (setElectionVoterRoot, operator script, fuzz + demo)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -308,7 +309,7 @@ commitment voted.
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 13 invariants, 256 runs x depth 100,
+  elections, ballots): 14 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -317,13 +318,14 @@ commitment voted.
   order, every voter root equals its creation snapshot, nullifiers
   stay scoped per election, cancelled elections never finalize and
   their tallies stay frozen, voting ends only move forward, the
-  pinned verifier and the quorum always match their ghosts — and,
+  pinned verifier, the quorum and the voter root always match their
+  ghosts — and,
   for approval elections, the tallies sum to between totalVotes and
   totalVotes * choices with no tally above totalVotes, and the
   on-chain mode always matches the ghost mode.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 9,591 bytes runtime), full-system
-  deployment at 3,837,750 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 11,228 bytes runtime), full-system
+  deployment at 4,166,020 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
@@ -394,11 +396,11 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-164 Foundry tests green: identity scheme (11), voter registry (13),
+173 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (48),
 approval voting (15), ranked voting (16), weighted voting (18),
-off-chain tooling cross-check (5),
-system invariants (13, stateful fuzz:
+voter-root fix (8), off-chain tooling cross-check (5),
+system invariants (14, stateful fuzz:
 256 runs x depth 100); plus 56 pytest tests for the Python tooling.
 
 ## License
