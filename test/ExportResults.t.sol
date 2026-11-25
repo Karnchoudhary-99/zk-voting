@@ -129,6 +129,8 @@ contract ExportResultsTest is Test {
         assertEq(vm.parseJsonUint(readBack, ".mode"), 0);
         assertEq(vm.parseJsonBytes32(readBack, ".attestation"), voting.attestationOf(electionId));
         assertTrue(voting.attestationOf(electionId) != bytes32(0));
+        assertEq(vm.parseJsonBytes32(readBack, ".ballot_chain_head"), voting.ballotChainHeadOf(electionId));
+        assertTrue(voting.ballotChainHeadOf(electionId) != bytes32(0));
 
         string memory ballotsBack = vm.readFile("exports/election-1-ballots.json");
         assertEq(vm.parseJsonUint(ballotsBack, ".ballots[0].choice"), 0);
