@@ -48,6 +48,20 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   quorum is frozen once voting opens, so voters are never judged
 ///   against a bar that moved mid-election.
 ///
+///   The authority can also halt ballot casting across every election
+///   at once with `pause` — the emergency brake for a verifier bug,
+///   a bad circuit deployment, or a compromised operator key discovered
+///   mid-election. While paused, all four cast functions revert
+///   (`VotingIsPaused`) and no ballot is accepted anywhere; nothing
+///   already cast is touched, and the authority can still finalize,
+///   cancel, extend or attest while paused. `unpause` resumes voting
+///   exactly where it left off — a paused window keeps running down
+///   in real time, so the authority extends the window if the pause
+///   ate the time voters needed. The pause is global on purpose: a
+///   broken verifier affects every election pinned to it, and a
+///   per-election switch would let a bad election keep running while
+///   the operator triages the others.
+///
 ///   Voting mode: most elections are single-choice (one ballot = one
 ///   choice). An approval election (`createApprovalElection`) lets each
 ///   voter approve any subset of the choices: the ballot carries a
@@ -183,6 +197,11 @@ contract ZkVoting is Ownable {
     IVerifier public verifier;
     NullifierRegistry public nullifierRegistry;
 
+    /// @notice Whether ballot casting is halted across all elections
+    ///   (`pause`). Reads false in normal operation; while true, all
+    ///   four cast functions revert and no ballot is accepted anywhere.
+    bool public paused;
+
     mapping(uint256 => Election) private _elections;
     uint256 private _nextElectionId = 1;
 
@@ -217,6 +236,8 @@ contract ZkVoting is Ownable {
     event ElectionFinalized(uint256 indexed electionId, uint256 winningChoice, uint256 winningVotes);
     event ElectionCancelled(uint256 indexed electionId);
     event ResultsAttested(uint256 indexed electionId, bytes32 indexed resultsHash);
+    event VotingPaused();
+    event VotingResumed();
     event VotingWindowExtended(uint256 indexed electionId, uint256 newVotingEnd);
     event VerifierUpdated(address indexed verifier);
     event ElectionVerifierUpdated(uint256 indexed electionId, address indexed verifier);
@@ -247,6 +268,9 @@ contract ZkVoting is Ownable {
     error BallotIndexOutOfRange(uint256 electionId, uint256 index);
     error NotFinalized(uint256 electionId);
     error ResultsAlreadyAttested(uint256 electionId);
+    error VotingIsPaused();
+    error AlreadyPaused();
+    error NotPaused();
 
     constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
         if (address(verifier_) == address(0) || address(nullifierRegistry_) == address(0)) revert ZeroAddress();
@@ -389,6 +413,7 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (paused) revert VotingIsPaused();
         if (election.mode != VotingMode.Single) revert WrongVotingMode(electionId);
         if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
@@ -432,6 +457,7 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (paused) revert VotingIsPaused();
         if (election.mode != VotingMode.Approval) revert WrongVotingMode(electionId);
         if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
@@ -488,6 +514,7 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (paused) revert VotingIsPaused();
         if (election.mode != VotingMode.Ranked) revert WrongVotingMode(electionId);
         if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
@@ -541,6 +568,7 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (paused) revert VotingIsPaused();
         if (election.mode != VotingMode.Weighted) revert WrongVotingMode(electionId);
         if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
@@ -718,6 +746,33 @@ contract ZkVoting is Ownable {
     function ballotChainHeadOf(uint256 electionId) external view returns (bytes32) {
         if (_elections[electionId].votingEnd == 0) revert ElectionNotFound(electionId);
         return _elections[electionId].ballotChainHead;
+    }
+
+    /// @notice Halt ballot casting across every election.
+    /// @dev Owner-only, one-way until `unpause`. All four cast
+    ///   functions revert while paused; everything already cast
+    ///   stays in the tally, and finalize / cancel / extend /
+    ///   attest keep working — the pause freezes new ballots, not
+    ///   the election lifecycle. Pausing an already-paused contract
+    ///   reverts (`AlreadyPaused`) so a double-pause cannot hide a
+    ///   missed resume in the operator log.
+    function pause() external onlyOwner {
+        if (paused) revert AlreadyPaused();
+        paused = true;
+        emit VotingPaused();
+    }
+
+    /// @notice Resume ballot casting after a pause.
+    /// @dev Owner-only. The voting windows kept running in real
+    ///   time while paused, so the authority should extend any
+    ///   window the pause cut short before resuming — otherwise
+    ///   voters return to an election that has already closed.
+    ///   Unpausing a contract that is not paused reverts
+    ///   (`NotPaused`).
+    function unpause() external onlyOwner {
+        if (!paused) revert NotPaused();
+        paused = false;
+        emit VotingResumed();
     }
 
     /// @notice Cancel an election before it finalizes.
