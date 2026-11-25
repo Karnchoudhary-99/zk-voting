@@ -50,6 +50,11 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///     winner is one of the election's choices, it takes at least one
 ///     and at most as many rounds as there are choices, and the stored
 ///     ranked ballots are complete (count == totalVotes).
+///   - results attestation: every attested election's stored hash is
+///     the hash of its finalized result recomputed from the ghost
+///     state (mode, voter root, final tallies, total, winner,
+///     quorum), so the anchor always matches the result it claims
+///     to anchor.
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -287,6 +292,43 @@ contract ZkVotingInvariantsTest is Test {
             assertLt(winner, handler.ghostChoiceCount(id), "IRV winner is not a choice");
             assertGe(rounds, 1, "IRV ran zero rounds");
             assertLe(rounds, handler.ghostChoiceCount(id), "IRV ran more rounds than choices");
+        }
+    }
+
+    /// @notice Every attested election's stored hash is the hash of
+    ///   its finalized result, recomputed from the ghost state.
+    /// @dev The attestation binds the mode, voter root, final tallies,
+    ///   total votes, winner and quorum — so a stored hash that does
+    ///   not match the ghost recomputation means the anchor drifted
+    ///   from the result it claims to anchor. The winner is the
+    ///   first choice with the highest finalized tally, exactly like
+    ///   `ZkVoting.finalize`.
+    function invariant_attestationMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            if (!handler.ghostAttested(id)) continue;
+            uint256 choiceCount = handler.ghostChoiceCount(id);
+            uint256[] memory tallies = new uint256[](choiceCount);
+            uint256 winner = 0;
+            for (uint256 c = 0; c < choiceCount; ++c) {
+                tallies[c] = handler.ghostFinalTallies(id, c);
+                if (tallies[c] > tallies[winner]) winner = c;
+            }
+            uint8 mode = 0;
+            if (handler.ghostIsApproval(id)) mode = 1;
+            else if (handler.ghostIsRanked(id)) mode = 2;
+            else if (handler.ghostIsWeighted(id)) mode = 3;
+            bytes32 expected = handler.voting()
+                .computeAttestationHash(
+                    id,
+                    mode,
+                    handler.ghostVoterRoot(id),
+                    tallies,
+                    handler.ghostTotalVotes(id),
+                    winner,
+                    handler.ghostQuorum(id)
+                );
+            assertEq(handler.voting().attestationOf(id), expected, "attestation != ghost result hash");
         }
     }
 }
