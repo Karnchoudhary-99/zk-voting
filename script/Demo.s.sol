@@ -61,6 +61,10 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      pure helpers — genesis, then one step per ballot — the same
 ///      check the off-chain auditor runs against the export's
 ///      `ballot_chain_head` field.
+///   14. emergency pause: an eighth election opens, the authority
+///      pauses ballot casting, a ballot attempted while paused is
+///      rejected (and spends no nullifier), unpause resumes voting,
+///      and the same voter casts the ballot — Red wins 1-0.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -72,6 +76,7 @@ contract Demo is Script {
     uint256 internal constant ROOT_FIX_ELECTION_ID = 5;
     uint256 internal constant IRV_ELECTION_ID = 6;
     uint256 internal constant BALLOT_CHAIN_ELECTION_ID = 7;
+    uint256 internal constant PAUSE_ELECTION_ID = 8;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -189,6 +194,10 @@ contract Demo is Script {
         // Ballot chain: two ballots extend the chain, and the head is
         // checked against a recomputation from the pure helpers.
         _ballotChainDemo(voting, nullifiers, voterRoot);
+
+        // Emergency pause: a ballot attempted while paused is
+        // rejected, and the same voter votes once voting resumes.
+        _pauseDemo(voting, nullifiers, voterRoot);
 
         vm.stopBroadcast();
     }
@@ -529,6 +538,56 @@ contract Demo is Script {
         console.log("ballot chain total:    ", total);
         console.log("ballot chain winner:   ", winner);
         console.log("ballot chain finalized:", finalized);
+    }
+
+    /// @notice Emergency-pause half of the demo, split out like the
+    ///   other steps: an eighth election opens, the authority pauses
+    ///   ballot casting, and a ballot attempted while paused is
+    ///   rejected — checked with try/catch because the demo runs
+    ///   under broadcast, where a reverting call must not be sent
+    ///   as a transaction. The rejected ballot spends no nullifier,
+    ///   so after `unpause` the same voter casts it and Red wins
+    ///   1-0 from that single ballot.
+    function _pauseDemo(ZkVoting voting, NullifierRegistry nullifiers, bytes32 voterRoot) internal {
+        string[] memory pauseChoices = new string[](2);
+        pauseChoices[0] = "Red Rover";
+        pauseChoices[1] = "Blue Rover";
+        uint256 pauseId = voting.createElection(
+            "Best Mars Rover - emergency pause",
+            pauseChoices,
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 hours
+        );
+        console.log("pause election:        ", pauseId);
+        require(pauseId == PAUSE_ELECTION_ID, "demo: pause election id drifted");
+
+        bytes32 pauseNullifier = Identity.computeNullifier(0xB001, PAUSE_ELECTION_ID);
+        voting.pause();
+        require(voting.paused(), "demo: contract should be paused");
+        try voting.castVote(PAUSE_ELECTION_ID, pauseNullifier, 0, proofA, proofB, proofC) {
+            revert("demo: ballot succeeded while paused");
+        } catch {}
+        require(nullifiers.spentCount(PAUSE_ELECTION_ID) == 0, "demo: paused ballot spent a nullifier");
+        console.log("paused ballot rejected: true");
+
+        voting.unpause();
+        require(!voting.paused(), "demo: contract should be unpaused");
+        voting.castVote(PAUSE_ELECTION_ID, pauseNullifier, 0, proofA, proofB, proofC);
+        console.log("pause ballots:         ", nullifiers.spentCount(PAUSE_ELECTION_ID));
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(PAUSE_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) =
+            voting.results(PAUSE_ELECTION_ID);
+        console.log("pause tally Red:       ", tallies[0]);
+        console.log("pause tally Blue:      ", tallies[1]);
+        console.log("pause total:           ", total);
+        console.log("pause winner:          ", winner);
+        console.log("pause finalized:       ", finalized);
+        require(winner == 0, "demo: pause winner should be Red");
     }
 
     /// @notice The attestation hash recomputed from on-chain reads.
