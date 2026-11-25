@@ -9,7 +9,7 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 14,696 | 15,024 | 9,880 |
+| ZkVoting | 15,770 | 16,098 | 8,806 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
 | MockVerifier | 1,310 | 1,419 | 23,266 |
@@ -27,9 +27,9 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**4,861,558 gas** in one script run. (`ZkVoting` grew by 530 bytes
-of runtime with the emergency-pause flag and the four cast guards;
-deployment is up ~106k gas from the pre-pause 4,755,233.)
+**5,076,962 gas** in one script run. (`ZkVoting` grew by 1,074 bytes
+of runtime with the clone function, from the pre-clone 14,696;
+deployment is up ~215k gas from the pre-clone 4,861,558.)
 
 ## Happy-path calls
 
@@ -47,6 +47,7 @@ included), so treat them as upper bounds on the call itself:
 | Swap an election's verifier before it opens | `test_setElectionVerifierBeforeOpen` | 725,589 |
 | Pin an explicit verifier + ballot | `test_createElectionPinsExplicitVerifier` | 924,626 |
 | Set a quorum before the window opens | `test_setQuorumStoresAndEmits` | 295,646 |
+| Clone an election (finalized source, quorum copied) | `test_cloneCopiesConfigAndStartsEmpty` | 843,068 |
 | Finalize below quorum (reverts, 1 of 2 ballots) | `test_finalizeRejectsBelowQuorum` | 531,274 |
 | Create approval election | `test_createApprovalElectionPinsMode` | 585,840 |
 | Cast an approval ballot (MockVerifier) | `test_castApprovalVoteTalliesEachApprovedChoice` | 576,315 |
@@ -69,9 +70,9 @@ included), so treat them as upper bounds on the call itself:
 
 ## Invariant fuzz cost
 
-`ZkVotingInvariantsTest`: 18 invariants, 256 runs x depth 100
+`ZkVotingInvariantsTest`: 19 invariants, 256 runs x depth 100
 (25,600 handler calls per invariant, 0 reverts). Full suite runs in
-~80s locally; the invariant suite dominates that time, as expected
+~100s locally; the invariant suite dominates that time, as expected
 for stateful fuzzing.
 
 ## Notes / honest limitations

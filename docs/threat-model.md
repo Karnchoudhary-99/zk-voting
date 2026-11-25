@@ -89,16 +89,16 @@ limitation is a real gap, not a roadmap promise.
 - Finalizing below the quorum → reverts (`QuorumNotMet`); the quorum
   itself can only be set before the window opens, and a finalized
   election always met its quorum (`test/ZkVotingInvariants.t.sol`,
-  18 invariants, fuzzed).
+  19 invariants, fuzzed).
 - Finalized tallies never change; cancelled tallies stay frozen at
   the cancel-time total; voting ends only move forward; each
   election's pinned verifier always matches its ghost pin
-  (`test/ZkVotingInvariants.t.sol`, 18 invariants, fuzzed).
+  (`test/ZkVotingInvariants.t.sol`, 19 invariants, fuzzed).
 - Approval ballots: an empty bitmask or a bit above the choice count
   → reverts (`InvalidApprovals`); `castVote` on an approval election
   and `castApprovalVote` on a single-choice election → revert
   (`WrongVotingMode`); the fuzz pins the mode per election
-  (`invariant_votingModeMatchesGhost`, 18 invariants, fuzzed) and
+  (`invariant_votingModeMatchesGhost`, 19 invariants, fuzzed) and
   checks approval tally arithmetic — tallies sum to between
   `totalVotes` and `totalVotes * choices`, no tally above
   `totalVotes`.
@@ -164,7 +164,16 @@ limitation is a real gap, not a roadmap promise.
   change any cast ballot or tally: it only blocks new ballots, and
   a ballot attempted while paused spends no nullifier. The fuzz
   pins the on-chain flag to the ghost flag
-  (`invariant_pausedStateMatchesGhost`, 18 invariants, fuzzed).
+  (`invariant_pausedStateMatchesGhost`, 19 invariants, fuzzed).
+- `cloneElection` is owner-only, so a compromised owner key can
+  re-run an election under its existing rules — but the clone adds
+  no new trust: it can only copy a configuration the owner could
+  already create from scratch, and it cannot resurrect ballots,
+  change the source's tally, or move a vote between elections
+  (nullifiers are per-election, and the clone starts with zero
+  tallies and its own chain genesis). The fuzz pins every clone's
+  configuration to what its source held at clone time
+  (`invariant_cloneMatchesSource`, 19 invariants, fuzzed).
 
 ## Out of scope
 

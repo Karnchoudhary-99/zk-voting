@@ -268,11 +268,39 @@ not weight, toward the total and the quorum), and the exported
 voter root must be the Merkle root of the weighted leaves — a root
 over bare commitments fails the audit, exactly as it should.
 
+## 7. Re-run an election (clone)
+
+A finished or cancelled election can be re-run without retyping
+its configuration: `cloneElection` copies the source's choices,
+voter root, pinned verifier, mode and quorum into a fresh election
+with a new title and window. The clone starts empty — zero tallies,
+no ballots, its own ballot-chain genesis — so the re-run never
+inherits the source's votes, and voters who voted in the source can
+vote again (nullifiers are per-election). The source is untouched:
+cloning a finalized election does not un-finalize it.
+
+```sh
+SOURCE_ID=1 TITLE="Best Mars Rover - rerun" \
+  VOTING_START_HOURS=0 VOTING_DURATION_HOURS=24 \
+  ZKVOTING=0x... forge script script/CloneElection.s.sol
+# -> prints the clone's id and its copied config; check the quorum,
+#    verifier and mode match the source before anyone votes in it.
+```
+
+Without `ZKVOTING` the script deploys a fresh system, runs a
+two-voter election to a finish and clones it — a dry run of the
+whole re-run flow. With `--broadcast` (and a funded `--private-key`)
+the same command clones on a live network. Treat a clone like a
+new election afterwards: same sections 4–6 (voting, finalize,
+attest, publish) apply, and the audit runs against the clone's own
+export.
+
 ## Incidents
 
 | Situation | Response |
 | --- | --- |
 | Wrong root / choices / window, voting not started | `cancelElection`, create a new election (new id). |
+| Need to re-run a finished or cancelled election | `cloneElection` (or `script/CloneElection.s.sol`) — copies the config into a fresh election with a new window; voters vote again under fresh nullifiers. |
 | Verifier bug / bad circuit / compromised key found mid-vote | `pause()` to halt all ballots at once, triage (swap the default verifier, cancel the broken election, or fix the deployment), extend any window the pause cut short, then `unpause()`. Ballots attempted during the pause spent no nullifier. |
 | Wrong root discovered mid-vote | `cancelElection` — ballots already cast stay in the tally for the record, but the election has no winner. |
 | Turnout too low | `extendVotingWindow` to a later end. |
