@@ -28,7 +28,7 @@ a counter.
 - [x] Weighted voting (weight per voter, weighted tallies, fuzz + tooling)
 - [x] Pre-open voter-root fix (setElectionVoterRoot, operator script, fuzz + demo)
 - [x] Emergency pause (pause/unpause halts ballot casting contract-wide; lifecycle ops keep working; fuzz + demo)
-- [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) — public flip waits for the pace window (~2026-11-28)
+- [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) and re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
 
