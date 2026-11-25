@@ -580,8 +580,7 @@ contract Demo is Script {
 
         vm.warp(block.timestamp + 1 hours + 1);
         voting.finalize(PAUSE_ELECTION_ID);
-        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) =
-            voting.results(PAUSE_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(PAUSE_ELECTION_ID);
         console.log("pause tally Red:       ", tallies[0]);
         console.log("pause tally Blue:      ", tallies[1]);
         console.log("pause total:           ", total);
