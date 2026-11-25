@@ -62,6 +62,14 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   per-election switch would let a bad election keep running while
 ///   the operator triages the others.
 ///
+///   A finished election can be re-run with `cloneElection`: it
+///   copies the source's choices, voter root, pinned verifier, mode
+///   and quorum into a fresh election with a new title and window.
+///   The clone starts empty — no ballots, zero tallies, its own
+///   ballot-chain genesis — so the re-run never inherits the
+///   source's votes, and a voter who voted in the source can still
+///   vote in the clone (nullifiers are per-election).
+///
 ///   Voting mode: most elections are single-choice (one ballot = one
 ///   choice). An approval election (`createApprovalElection`) lets each
 ///   voter approve any subset of the choices: the ballot carries a
@@ -230,6 +238,7 @@ contract ZkVoting is Ownable {
         uint256 votingStart,
         uint256 votingEnd
     );
+    event ElectionCloned(uint256 indexed sourceElectionId, uint256 indexed electionId);
     event BallotCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 choice);
     event BallotChained(uint256 indexed electionId, uint256 indexed ballotIndex, bytes32 indexed newHead);
     event WeightedBallotCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 choice, uint256 weight);
@@ -360,10 +369,44 @@ contract ZkVoting is Ownable {
         );
     }
 
+    /// @notice Clone an election's configuration into a fresh election.
+    /// @dev Copies the source's choices, voter root, pinned verifier,
+    ///   voting mode and quorum; the clone starts empty — zero tallies,
+    ///   no ballots, its own ballot-chain genesis — so a re-run never
+    ///   inherits the source's votes. The source may be finalized or
+    ///   cancelled; only its configuration is copied, never its state,
+    ///   so cloning a finished election to run it again next week is
+    ///   the intended use. The caller supplies a new title and a new
+    ///   window; the clone's quorum is copied silently (no separate
+    ///   `setQuorum` call needed) and the `QuorumUpdated` event is
+    ///   emitted when the copied quorum is non-zero. Owner-only, like
+    ///   creation. The source's ballots stay scoped to the source: a
+    ///   voter who voted in the source can still vote in the clone,
+    ///   because nullifiers are per-election.
+    function cloneElection(
+        uint256 sourceId,
+        string calldata title,
+        uint256 registrationDeadline,
+        uint256 votingStart,
+        uint256 votingEnd
+    ) external onlyOwner returns (uint256 electionId) {
+        Election storage source = _elections[sourceId];
+        if (source.votingEnd == 0) revert ElectionNotFound(sourceId);
+        string[] memory choices = source.choices;
+        electionId = _createElection(
+            title, choices, source.voterRoot, source.verifier, registrationDeadline, votingStart, votingEnd, source.mode
+        );
+        if (source.quorum != 0) {
+            _elections[electionId].quorum = source.quorum;
+            emit QuorumUpdated(electionId, source.quorum);
+        }
+        emit ElectionCloned(sourceId, electionId);
+    }
+
     /// @notice Shared election creation for all voting modes.
     function _createElection(
-        string calldata title,
-        string[] calldata choices,
+        string memory title,
+        string[] memory choices,
         bytes32 voterRoot,
         IVerifier verifier_,
         uint256 registrationDeadline,
