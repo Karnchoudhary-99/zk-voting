@@ -55,6 +55,10 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///     state (mode, voter root, final tallies, total, winner,
 ///     quorum), so the anchor always matches the result it claims
 ///     to anchor.
+///   - ballot chain: every election's on-chain chain head matches the
+///     ghost chain (genesis at creation, one step per ballot with the
+///     ballot's fourth public input), so no ballot is ever counted
+///     without being chained — the tamper evidence holds.
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -329,6 +333,25 @@ contract ZkVotingInvariantsTest is Test {
                     handler.ghostQuorum(id)
                 );
             assertEq(handler.voting().attestationOf(id), expected, "attestation != ghost result hash");
+        }
+    }
+
+    /// @notice Every election's ballot-chain head matches the ghost
+    ///   chain recomputed from the ballots the handler cast, in cast
+    ///   order — genesis at creation, one step per ballot.
+    /// @dev The ghost steps with the same vote data the contract
+    ///   chains (choice, approval bitmask, packed ranking, or bound
+    ///   choice-weight value), so a head that drifts means a ballot
+    ///   was counted without being chained, or chained with the wrong
+    ///   data — the tamper evidence itself would be broken.
+    function invariant_ballotChainMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            assertEq(
+                handler.voting().ballotChainHeadOf(id),
+                handler.ghostBallotChainHead(id),
+                "ballot chain head != ghost chain head"
+            );
         }
     }
 }

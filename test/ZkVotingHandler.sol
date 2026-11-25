@@ -95,6 +95,15 @@ contract ZkVotingHandler is Test {
     /// @notice electionId => attested (ghost copy of the one-shot
     ///   `attestResults` anchor).
     mapping(uint256 => bool) public ghostAttested;
+    /// @notice electionId => ballot-chain head (ghost copy of the
+    ///   on-chain head: genesis at creation, one step per ballot).
+    mapping(uint256 => bytes32) public ghostBallotChainHead;
+
+    /// @notice Order of the alt_bn128 scalar field (see `ZkVoting`,
+    ///   which holds the same constant): the weighted ballot's bound
+    ///   value is a hash reduced modulo this.
+    uint256 internal constant SCALAR_FIELD =
+        21888242871839275222246405745257275088548364400416034343698204186575808495617;
 
     /// @notice Number of elections created.
     uint256 public electionsCreated;
@@ -275,6 +284,7 @@ contract ZkVotingHandler is Test {
         ghostElectionVerifier[electionId] = address(useB ? verifierB : verifier);
         ghostQuorum[electionId] = 0;
         ghostVoterRoot[electionId] = root;
+        ghostBallotChainHead[electionId] = voting.computeBallotChainGenesis(electionId);
         unchecked {
             ++electionsCreated;
             ++actionsTaken;
@@ -311,6 +321,8 @@ contract ZkVotingHandler is Test {
         voting.castVote(electionId, nullifier, choice, proofA, proofB, proofC);
         ghostTallies[electionId][choice] += 1;
         ghostTotalVotes[electionId] += 1;
+        ghostBallotChainHead[electionId] =
+            voting.computeBallotChainStep(ghostBallotChainHead[electionId], nullifier, choice);
         ghostSpent[electionId][nullifier] = true;
         ghostSpentCount[electionId] += 1;
         electionSpentList[electionId].push(nullifier);
@@ -352,6 +364,8 @@ contract ZkVotingHandler is Test {
             }
         }
         ghostTotalVotes[electionId] += 1;
+        ghostBallotChainHead[electionId] =
+            voting.computeBallotChainStep(ghostBallotChainHead[electionId], nullifier, approvals);
         ghostSpent[electionId][nullifier] = true;
         ghostSpentCount[electionId] += 1;
         electionSpentList[electionId].push(nullifier);
@@ -395,6 +409,12 @@ contract ZkVotingHandler is Test {
             (ranking[c], ranking[j]) = (ranking[j], ranking[c]);
         }
         voting.castRankedVote(electionId, nullifier, ranking, proofA, proofB, proofC);
+        uint256 packed;
+        for (uint256 c = 0; c < choiceCount; ++c) {
+            packed |= ranking[c] << (4 * c);
+        }
+        ghostBallotChainHead[electionId] =
+            voting.computeBallotChainStep(ghostBallotChainHead[electionId], nullifier, packed);
         for (uint256 c = 0; c < choiceCount; ++c) {
             ghostTallies[electionId][ranking[c]] += choiceCount - 1 - c;
         }
@@ -434,6 +454,9 @@ contract ZkVotingHandler is Test {
         if (ghostSpent[electionId][nullifier]) return;
         uint256 weight = ghostWeight[commitment];
         voting.castWeightedVote(electionId, nullifier, choice, weight, proofA, proofB, proofC);
+        uint256 bound = uint256(keccak256(abi.encode(choice, weight))) % SCALAR_FIELD;
+        ghostBallotChainHead[electionId] =
+            voting.computeBallotChainStep(ghostBallotChainHead[electionId], nullifier, bound);
         ghostTallies[electionId][choice] += weight;
         ghostTotalVotes[electionId] += 1;
         ghostTotalWeight[electionId] += weight;
