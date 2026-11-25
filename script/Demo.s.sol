@@ -65,6 +65,15 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      pauses ballot casting, a ballot attempted while paused is
 ///      rejected (and spends no nullifier), unpause resumes voting,
 ///      and the same voter casts the ballot — Red wins 1-0.
+///   15. election cloning: the first election (finalized in step 6)
+///      is cloned into a ninth election with a new window — same
+///      choices, voter root, verifier and quorum of 2, but zero
+///      tallies and its own ballot-chain genesis. Two voters cast
+///      again (their nullifiers are per-election, so the ballots
+///      they already cast in election 1 do not block them), the
+///      clone finalizes 1-1 with Red winning the tie, and election
+///      1's tally is untouched — the re-run never inherited its
+///      source's votes.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -77,6 +86,7 @@ contract Demo is Script {
     uint256 internal constant IRV_ELECTION_ID = 6;
     uint256 internal constant BALLOT_CHAIN_ELECTION_ID = 7;
     uint256 internal constant PAUSE_ELECTION_ID = 8;
+    uint256 internal constant CLONE_ELECTION_ID = 9;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -198,6 +208,10 @@ contract Demo is Script {
         // Emergency pause: a ballot attempted while paused is
         // rejected, and the same voter votes once voting resumes.
         _pauseDemo(voting, nullifiers, voterRoot);
+
+        // Election cloning: the first election is re-run as a ninth
+        // election with the same rules but a fresh tally.
+        _cloneDemo(voting, nullifiers);
 
         vm.stopBroadcast();
     }
@@ -587,6 +601,57 @@ contract Demo is Script {
         console.log("pause winner:          ", winner);
         console.log("pause finalized:       ", finalized);
         require(winner == 0, "demo: pause winner should be Red");
+    }
+
+    /// @notice Election-cloning half of the demo, split out like the
+    ///   other steps: the first election (finalized in step 6, quorum
+    ///   2) is cloned into a ninth election with a new window. The
+    ///   clone copies the source's choices, voter root, pinned
+    ///   verifier and quorum — but starts empty, with its own
+    ///   ballot-chain genesis — so the two voters who already voted
+    ///   in election 1 can vote again (nullifiers are per-election)
+    ///   and the re-run finalizes 1-1 with Red winning the tie,
+    ///   while election 1's tally stays exactly as it was.
+    function _cloneDemo(ZkVoting voting, NullifierRegistry nullifiers) internal {
+        (,, bytes32 sourceRoot,,,,,,,) = voting.getElection(ELECTION_ID);
+        uint256 cloneId = voting.cloneElection(
+            ELECTION_ID, "Best Mars Rover - rerun", block.timestamp, block.timestamp, block.timestamp + 1 hours
+        );
+        console.log("clone election:        ", cloneId);
+        require(cloneId == CLONE_ELECTION_ID, "demo: clone election id drifted");
+        require(voting.electionMode(CLONE_ELECTION_ID) == ZkVoting.VotingMode.Single, "demo: clone is not single mode");
+        require(voting.quorumOf(CLONE_ELECTION_ID) == 2, "demo: clone quorum was not copied");
+        (,, bytes32 cloneRoot,,,,,,,) = voting.getElection(CLONE_ELECTION_ID);
+        require(cloneRoot == sourceRoot, "demo: clone voter root was not copied");
+        require(
+            address(voting.electionVerifier(CLONE_ELECTION_ID)) == address(voting.electionVerifier(ELECTION_ID)),
+            "demo: clone verifier was not copied"
+        );
+        require(
+            voting.ballotChainHeadOf(CLONE_ELECTION_ID) == voting.computeBallotChainGenesis(CLONE_ELECTION_ID),
+            "demo: clone chain head is not its own genesis"
+        );
+
+        // The same two voters vote again — their election-1
+        // nullifiers are spent, but the clone has its own scope.
+        bytes32 cloneNullifier1 = Identity.computeNullifier(0xB001, CLONE_ELECTION_ID);
+        voting.castVote(CLONE_ELECTION_ID, cloneNullifier1, 0, proofA, proofB, proofC);
+        bytes32 cloneNullifier2 = Identity.computeNullifier(0xB002, CLONE_ELECTION_ID);
+        voting.castVote(CLONE_ELECTION_ID, cloneNullifier2, 1, proofA, proofB, proofC);
+        console.log("clone ballots:         ", nullifiers.spentCount(CLONE_ELECTION_ID));
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(CLONE_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(CLONE_ELECTION_ID);
+        console.log("clone tally Red:       ", tallies[0]);
+        console.log("clone tally Blue:      ", tallies[1]);
+        console.log("clone total:           ", total);
+        console.log("clone winner:          ", winner);
+        console.log("clone finalized:       ", finalized);
+        require(winner == 0, "demo: clone winner should be Red on the 1-1 tie");
+        // And the source's result is untouched by the re-run.
+        (, uint256 sourceTotal,,) = voting.results(ELECTION_ID);
+        require(sourceTotal == 2, "demo: source tally changed after cloning");
     }
 
     /// @notice The attestation hash recomputed from on-chain reads.

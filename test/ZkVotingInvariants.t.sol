@@ -63,6 +63,10 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///     matches the ghost flag the handler flips, so the fuzz never
 ///     casts a ballot the contract would revert on — and no ballot
 ///     is ever counted while paused.
+///   - election cloning: every clone's configuration (choices, voter
+///     root, pinned verifier, mode, quorum) always matches its
+///     source's, so a re-run starts from exactly the same rules —
+///     while its tallies stay independent of the source's.
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -355,6 +359,49 @@ contract ZkVotingInvariantsTest is Test {
                 handler.voting().ballotChainHeadOf(id),
                 handler.ghostBallotChainHead(id),
                 "ballot chain head != ghost chain head"
+            );
+        }
+    }
+
+    /// @notice Every clone's configuration matches what its source
+    ///   held at clone time.
+    /// @dev The clone copies choices, voter root, pinned verifier,
+    ///   mode and quorum — but only at the moment of cloning. Either
+    ///   election may change its own quorum, root or verifier
+    ///   afterwards (before its window opens), so comparing the
+    ///   clone against the source's *live* values would be wrong:
+    ///   a `setQuorum` on the source after cloning must not fail the
+    ///   run. The handler therefore snapshots the source's config at
+    ///   clone time, and this invariant compares the clone's on-chain
+    ///   config against the snapshot (the mutators keep the snapshot
+    ///   in step when the clone itself is the one changed). Choices
+    ///   and mode can never change, so those are compared live.
+    ///   Tallies are deliberately not compared here: the clone
+    ///   starts empty and its votes are its own (the tally invariant
+    ///   already pins those).
+    function invariant_cloneMatchesSource() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            uint256 source = handler.cloneSourceOf(id);
+            if (source == 0) continue;
+            assertEq(handler.ghostIsApproval(id), handler.ghostIsApproval(source), "clone approval mode drifted");
+            assertEq(handler.ghostIsRanked(id), handler.ghostIsRanked(source), "clone ranked mode drifted");
+            assertEq(handler.ghostIsWeighted(id), handler.ghostIsWeighted(source), "clone weighted mode drifted");
+            assertEq(handler.ghostChoiceCount(id), handler.ghostChoiceCount(source), "clone choice count drifted");
+            (, string[] memory cloneChoices,,,,,,,,) = handler.voting().getElection(id);
+            (, string[] memory sourceChoices,,,,,,,,) = handler.voting().getElection(source);
+            for (uint256 i = 0; i < sourceChoices.length; ++i) {
+                assertEq(cloneChoices[i], sourceChoices[i], "clone choice text drifted");
+            }
+            assertEq(
+                handler.voting().quorumOf(id), handler.cloneQuorumSnapshot(id), "clone quorum != quorum at clone time"
+            );
+            (,, bytes32 cloneRoot,,,,,,,) = handler.voting().getElection(id);
+            assertEq(cloneRoot, handler.cloneRootSnapshot(id), "clone voter root != root at clone time");
+            assertEq(
+                address(handler.voting().electionVerifier(id)),
+                handler.cloneVerifierSnapshot(id),
+                "clone verifier != verifier at clone time"
             );
         }
     }

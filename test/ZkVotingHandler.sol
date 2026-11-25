@@ -102,6 +102,25 @@ contract ZkVotingHandler is Test {
     ///   handler flips it with `togglePause` and every cast action
     ///   no-ops while it is set, mirroring the on-chain guard.
     bool public ghostPaused;
+    /// @notice electionId => source election it was cloned from, or 0
+    ///   when the election was created directly (not a clone). The
+    ///   clone invariant reads this to check the clone's config
+    ///   matches its source.
+    mapping(uint256 => uint256) public cloneSourceOf;
+    /// @notice electionId => the source's quorum at clone time. A
+    ///   clone copies the quorum it is born with, but either election
+    ///   may change its own quorum afterwards (before its window
+    ///   opens), so the invariant compares the clone against this
+    ///   snapshot — not the source's live quorum — and the mutators
+    ///   below keep the snapshot in step when the clone itself is
+    ///   the one changed.
+    mapping(uint256 => uint256) public cloneQuorumSnapshot;
+    /// @notice electionId => the source's voter root at clone time
+    ///   (same snapshot semantics as `cloneQuorumSnapshot`).
+    mapping(uint256 => bytes32) public cloneRootSnapshot;
+    /// @notice electionId => the source's pinned verifier at clone
+    ///   time (same snapshot semantics as `cloneQuorumSnapshot`).
+    mapping(uint256 => address) public cloneVerifierSnapshot;
 
     /// @notice Order of the alt_bn128 scalar field (see `ZkVoting`,
     ///   which holds the same constant): the weighted ballot's bound
@@ -598,6 +617,10 @@ contract ZkVotingHandler is Test {
         uint256 quorum = quorumSeed % 9;
         voting.setQuorum(electionId, quorum);
         ghostQuorum[electionId] = quorum;
+        // A clone's snapshot follows its own legal changes, so the
+        // clone invariant keeps comparing against what the clone
+        // should hold now — not what it was born with.
+        if (cloneSourceOf[electionId] != 0) cloneQuorumSnapshot[electionId] = quorum;
         unchecked {
             ++actionsTaken;
         }
@@ -618,6 +641,7 @@ contract ZkVotingHandler is Test {
         voting.setElectionVerifier(electionId, useB ? IVerifier(address(verifierB)) : IVerifier(address(verifier)));
         ghostUsesVerifierB[electionId] = useB;
         ghostElectionVerifier[electionId] = address(useB ? verifierB : verifier);
+        if (cloneSourceOf[electionId] != 0) cloneVerifierSnapshot[electionId] = ghostElectionVerifier[electionId];
         unchecked {
             ++actionsTaken;
         }
@@ -655,7 +679,54 @@ contract ZkVotingHandler is Test {
         bytes32 root = Merkle.computeRoot(electionLeaves[electionId]);
         voting.setElectionVoterRoot(electionId, root);
         ghostVoterRoot[electionId] = root;
+        if (cloneSourceOf[electionId] != 0) cloneRootSnapshot[electionId] = root;
         unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Clone one existing election into a fresh election.
+    /// @dev No-op unless an election exists. The clone copies the
+    ///   source's choices, voter root, pinned verifier, mode and
+    ///   quorum; the ghost seeds the clone's state from the source
+    ///   (voter snapshot and leaves, so the root invariant still
+    ///   recomputes from the same leaves) and records the clone's
+    ///   source for the clone invariant. The clone opens immediately
+    ///   and starts empty — zero tallies, genesis chain head — so the
+    ///   fuzz can cast ballots in it and verify the tallies stay
+    ///   independent of the source's.
+    function cloneElection(uint256 seed) public {
+        if (electionsCreated == 0) return;
+        uint256 sourceId = 1 + (seed % electionsCreated);
+        uint256 start = block.timestamp;
+        uint256 end = start + 1 days;
+        uint256 cloneId = voting.cloneElection(sourceId, "Fuzz Clone", start, start, end);
+        cloneSourceOf[cloneId] = sourceId;
+        ghostIsApproval[cloneId] = ghostIsApproval[sourceId];
+        ghostIsRanked[cloneId] = ghostIsRanked[sourceId];
+        ghostIsWeighted[cloneId] = ghostIsWeighted[sourceId];
+        for (uint256 i = 0; i < electionVoters[sourceId].length; ++i) {
+            electionVoters[cloneId].push(electionVoters[sourceId][i]);
+            electionLeaves[cloneId].push(electionLeaves[sourceId][i]);
+        }
+        ghostChoiceCount[cloneId] = ghostChoiceCount[sourceId];
+        electionVotingStart[cloneId] = start;
+        electionVotingEnd[cloneId] = end;
+        ghostCreatedEnd[cloneId] = end;
+        ghostUsesVerifierB[cloneId] = ghostUsesVerifierB[sourceId];
+        ghostElectionVerifier[cloneId] = ghostElectionVerifier[sourceId];
+        ghostQuorum[cloneId] = ghostQuorum[sourceId];
+        ghostVoterRoot[cloneId] = ghostVoterRoot[sourceId];
+        ghostBallotChainHead[cloneId] = voting.computeBallotChainGenesis(cloneId);
+        // Snapshots of the source's config at clone time — the
+        // invariant compares the clone against these, not the
+        // source's live values, because either election may change
+        // its own quorum/root/verifier afterwards.
+        cloneQuorumSnapshot[cloneId] = ghostQuorum[sourceId];
+        cloneRootSnapshot[cloneId] = ghostVoterRoot[sourceId];
+        cloneVerifierSnapshot[cloneId] = ghostElectionVerifier[sourceId];
+        unchecked {
+            ++electionsCreated;
             ++actionsTaken;
         }
     }
