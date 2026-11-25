@@ -52,7 +52,7 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   at once with `pause` — the emergency brake for a verifier bug,
 ///   a bad circuit deployment, or a compromised operator key discovered
 ///   mid-election. While paused, all four cast functions revert
-///   (`VotingPaused`) and no ballot is accepted anywhere; nothing
+///   (`VotingIsPaused`) and no ballot is accepted anywhere; nothing
 ///   already cast is touched, and the authority can still finalize,
 ///   cancel, extend or attest while paused. `unpause` resumes voting
 ///   exactly where it left off — a paused window keeps running down
@@ -268,7 +268,7 @@ contract ZkVoting is Ownable {
     error BallotIndexOutOfRange(uint256 electionId, uint256 index);
     error NotFinalized(uint256 electionId);
     error ResultsAlreadyAttested(uint256 electionId);
-    error VotingPaused();
+    error VotingIsPaused();
     error AlreadyPaused();
     error NotPaused();
 
@@ -413,7 +413,7 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         if (election.cancelled) revert ElectionIsCancelled(electionId);
-        if (paused) revert VotingPaused();
+        if (paused) revert VotingIsPaused();
         if (election.mode != VotingMode.Single) revert WrongVotingMode(electionId);
         if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
@@ -457,6 +457,7 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (paused) revert VotingIsPaused();
         if (election.mode != VotingMode.Approval) revert WrongVotingMode(electionId);
         if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
@@ -513,6 +514,7 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (paused) revert VotingIsPaused();
         if (election.mode != VotingMode.Ranked) revert WrongVotingMode(electionId);
         if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
@@ -566,6 +568,7 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (paused) revert VotingIsPaused();
         if (election.mode != VotingMode.Weighted) revert WrongVotingMode(electionId);
         if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
