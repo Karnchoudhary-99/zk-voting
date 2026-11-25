@@ -12,6 +12,7 @@ limitation is a real gap, not a roadmap promise.
 | Ballots are unlinkable to voters | The ballot carries only a nullifier, a choice and a proof. The proof shows the voter knows the secrets for *some* commitment in the voter root, without saying which one. |
 | The voter set is fixed per election | `voterRoot` is snapshotted at `createElection`; later registrations cannot change it. |
 | Results are final once finalized | `finalize` is one-way; tallies are immutable after it. |
+| A published result is anchored on-chain | After `finalize`, `attestResults` stores the hash of the finalized result (`keccak256(abi.encode(electionId, mode, voterRoot, tallies, totalVotes, winningChoice, quorum))`); the export carries the mode and the stored hash, and `audit-results` checks the recomputed hash against the anchor. A tampered export fails the check. |
 | A broken election can be stopped | `cancelElection` (owner-only, pre-finalize) blocks further ballots and finalization. |
 | Ballots are counted under the rules the election was created with | Each election pins its voting mode (`Single`, `Approval`, `Ranked` or `Weighted`) at creation; the mode never changes, and `castVote` / `castApprovalVote` / `castRankedVote` / `castWeightedVote` each reject the other modes (`WrongVotingMode`). |
 
@@ -26,6 +27,11 @@ limitation is a real gap, not a roadmap promise.
    the authority supplies. The mitigation is transparency: the voter
    set and root are public, so anyone can check the root against the
    published commitments (see `tools/voter_tool.py` + `script/ExportRoot.s.sol`).
+   The same trust extends to the results attestation: `attestResults`
+   is owner-only, so a compromised operator key could anchor a wrong
+   result. The anchor only proves *some* authority published *that*
+   hash — what catches a wrong one is the audit, which recomputes the
+   tally from the ballots and fails the other nine checks first.
 2. **The proof verifier is only as good as its key.** `Groth16Verifier`
    checks the real pairing equation, but it is deployed with a
    placeholder trusted-setup key (see `README.md` — the key is

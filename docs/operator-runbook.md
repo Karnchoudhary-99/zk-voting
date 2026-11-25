@@ -188,15 +188,33 @@ the weighted ballots from `WeightedBallotCast` for the audit.
   a tally, or end voting early — `finalize` only works after
   `votingEnd`.
 
-## 6. Finalize and publish results
+## 6. Finalize, attest, and publish results
 
 After `votingEnd`, call `finalize(electionId)`, then read
 `results(electionId)` (tallies, total, winner, finalized flag). Ties
 go to the earliest-listed choice. If the election has a quorum and
 turnout fell short, `finalize` reverts with `QuorumNotMet` — check
 `quorumMet(electionId)` first; extend the window for more ballots
-(step 5) or cancel the election if the bar cannot be met. Publish the tally alongside the
-`BallotCast` events so anyone can audit it:
+(step 5) or cancel the election if the bar cannot be met.
+
+Once finalized, anchor the result on-chain before publishing it:
+
+```sh
+ZKVOTING=<deployed address> ELECTION_ID=<id> \
+  forge script script/AttestResults.s.sol --broadcast
+```
+
+`attestResults` is owner-only and one-shot (a second call reverts
+`ResultsAlreadyAttested`); attesting before finalization reverts
+`NotFinalized`. The anchor is the hash of the finalized result
+(election id, mode, voter root, tallies, total, winner, quorum) —
+check it against the tool's computation before trusting it:
+
+```sh
+python3 tools/voter_tool.py attestation-hash --results exports/election-<id>-results.json
+```
+
+Publish the tally alongside the `BallotCast` events so anyone can audit it:
 
 ```sh
 ZK_VOTING=<deployed address> ELECTION_ID=<id> \
@@ -210,9 +228,12 @@ python3 tools/voter_tool.py audit-results \
 
 The audit recomputes the tally from the ballots and checks it against
 the exported on-chain result, the voter root against the voter set,
-and every ballot's nullifier against a registered voter (9 checks,
+and every ballot's nullifier against a registered voter (10 checks,
 exit non-zero on any failure — the 9th is the quorum check: the
-recomputed total must meet the quorum the export carries). A failed audit does not say which side
+recomputed total must meet the quorum the export carries — and the
+10th is the attestation check: the hash recomputed from the exported
+fields must match the on-chain anchor, when the election was
+attested). A failed audit does not say which side
 is wrong — the export, the ballot list, or the voter set — only that
 they disagree: stop, find the mismatch, and do not publish until it
 passes. The quick tally-only check (`audit --ballots ballots.json
@@ -239,5 +260,6 @@ over bare commitments fails the audit, exactly as it should.
 | Wrong root discovered mid-vote | `cancelElection` — ballots already cast stay in the tally for the record, but the election has no winner. |
 | Turnout too low | `extendVotingWindow` to a later end. |
 | Turnout below quorum at finalize | `finalize` reverts (`QuorumNotMet`): `extendVotingWindow` to collect more ballots, then finalize; or `cancelElection` if the bar cannot be met. |
+| Attestation check fails in the audit | The export was tampered with, or the wrong election was exported: re-export from the chain, recompute with `attestation-hash`, and do not publish until the audit passes. The anchor itself cannot be fixed — attesting is one-shot — so a wrong anchor means the export is wrong, not the chain. |
 | Owner key lost | No recovery: no new elections, no finalize, no cancel. Keep the owner key in a multisig (see `docs/threat-model.md`). |
 | Verifier key compromised | `setVerifier` to a verifier built from a fresh trusted setup. |
