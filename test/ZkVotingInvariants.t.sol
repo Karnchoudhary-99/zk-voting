@@ -46,6 +46,10 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///   - voting modes: each election's on-chain mode always matches the
 ///     ghost mode — the mode is fixed at creation and never changes,
 ///     so a ballot can never be counted under the wrong rules.
+///   - instant runoff: in every ranked election with ballots the IRV
+///     winner is one of the election's choices, it takes at least one
+///     and at most as many rounds as there are choices, and the stored
+///     ranked ballots are complete (count == totalVotes).
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -260,6 +264,29 @@ contract ZkVotingInvariantsTest is Test {
             if (!handler.ghostFinalized(id)) continue;
             assertGe(handler.ghostTotalVotes(id), handler.ghostQuorum(id), "finalized election below quorum");
             assertTrue(handler.voting().quorumMet(id), "finalized election reports quorum unmet");
+        }
+    }
+
+    /// @notice The instant-runoff winner of every ranked election with
+    ///   ballots is a real choice, and the stored ballots are complete.
+    /// @dev `irvWinner` eliminates one choice per round until a
+    ///   majority or a last survivor, so a valid winner must be one of
+    ///   the election's choices; and `rankedBallotCount` must equal
+    ///   `totalVotes`, or a ballot was dropped from the replay record.
+    function invariant_irvWinnerIsValidChoice() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            if (!handler.ghostIsRanked(id)) continue;
+            assertEq(
+                handler.voting().rankedBallotCount(id),
+                handler.ghostTotalVotes(id),
+                "stored ranked ballots != totalVotes"
+            );
+            if (handler.ghostTotalVotes(id) == 0) continue;
+            (uint256 winner, uint256 rounds) = handler.voting().irvWinner(id);
+            assertLt(winner, handler.ghostChoiceCount(id), "IRV winner is not a choice");
+            assertGe(rounds, 1, "IRV ran zero rounds");
+            assertLe(rounds, handler.ghostChoiceCount(id), "IRV ran more rounds than choices");
         }
     }
 }
