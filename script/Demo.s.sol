@@ -45,6 +45,12 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      three-voter root with `setElectionVoterRoot` before it
 ///      opens, and the voter the stale root left out casts a ballot
 ///      — Red wins 1-0 from that single ballot.
+///   11. instant runoff: two more voters register, and a sixth
+///      election runs five ranked ballots — Red > Blue > Green x2,
+///      Blue > Green > Red x2, Green > Red > Blue x1. Borda gives
+///      the win to Blue with 6 points, but instant runoff eliminates
+///      Green in round 1 and Red wins 3-2 in round 2, so the demo
+///      prints both winners side by side.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -54,6 +60,7 @@ contract Demo is Script {
     uint256 internal constant RANKED_ELECTION_ID = 3;
     uint256 internal constant WEIGHTED_ELECTION_ID = 4;
     uint256 internal constant ROOT_FIX_ELECTION_ID = 5;
+    uint256 internal constant IRV_ELECTION_ID = 6;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -157,6 +164,11 @@ contract Demo is Script {
         // Voter-root fix: an election created from a stale root gets
         // corrected before it opens, and the left-out voter votes.
         _rootFixDemo(voting, nullifiers, voterRoot);
+
+        // Instant runoff: five ranked ballots where Borda and IRV
+        // disagree — the finalized winner is Borda's, IRV is the
+        // second opinion printed next to it.
+        _irvDemo(voting, nullifiers);
 
         vm.stopBroadcast();
     }
@@ -353,5 +365,79 @@ contract Demo is Script {
         console.log("root-fix total votes:  ", total);
         console.log("root-fix winner:       ", winner);
         console.log("root-fix finalized:    ", finalized);
+    }
+
+    /// @notice Instant-runoff half of the demo, split out for the same
+    ///   stack reason as `_approvalDemo`: two more voters join the
+    ///   first three (their commitments are derived the same way as in
+    ///   step 2 — registration itself is already demonstrated there),
+    ///   and a ranked election runs the classic disagreement — Red >
+    ///   Blue > Green x2, Blue > Green > Red x2, Green > Red > Blue
+    ///   x1. Borda gives Blue 6 points (Red 5, Green 4) so the
+    ///   finalized winner is Blue, but instant runoff eliminates
+    ///   Green in round 1 and Red wins 3-2 in round 2, so the demo
+    ///   prints both and asserts the split.
+    function _irvDemo(ZkVoting voting, NullifierRegistry nullifiers) internal {
+        bytes32[] memory five = new bytes32[](5);
+        five[0] = Identity.computeCommitment(0xA11CE, 0xB001);
+        five[1] = Identity.computeCommitment(0xB0B5, 0xB002);
+        five[2] = Identity.computeCommitment(0xCAFE, 0xB003);
+        five[3] = Identity.computeCommitment(0xD00D, 0xB004);
+        five[4] = Identity.computeCommitment(0xE771, 0xB005);
+        bytes32 fiveRoot = Merkle.computeRoot(five);
+
+        string[] memory irvChoices = new string[](3);
+        irvChoices[0] = "Red Rover";
+        irvChoices[1] = "Blue Rover";
+        irvChoices[2] = "Green Rover";
+        uint256 irvId = voting.createRankedElection(
+            "Best Mars Rover - instant runoff",
+            irvChoices,
+            fiveRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 hours
+        );
+        console.log("irv election:          ", irvId);
+        require(irvId == IRV_ELECTION_ID, "demo: irv election id drifted");
+        require(voting.rankedBallotCount(IRV_ELECTION_ID) == 0, "demo: irv ballots non-empty at start");
+
+        uint256[] memory redFirst = new uint256[](3);
+        redFirst[0] = 0;
+        redFirst[1] = 1;
+        redFirst[2] = 2;
+        uint256[] memory blueFirst = new uint256[](3);
+        blueFirst[0] = 1;
+        blueFirst[1] = 2;
+        blueFirst[2] = 0;
+        uint256[] memory greenFirst = new uint256[](3);
+        greenFirst[0] = 2;
+        greenFirst[1] = 0;
+        greenFirst[2] = 1;
+        uint256[5] memory nullifierSecrets = [uint256(0xB001), uint256(0xB002), uint256(0xB003), uint256(0xB004), uint256(0xB005)];
+        for (uint256 i = 0; i < 5; ++i) {
+            uint256[] memory ranking = i < 2 ? redFirst : i < 4 ? blueFirst : greenFirst;
+            bytes32 nullifier = Identity.computeNullifier(nullifierSecrets[i], IRV_ELECTION_ID);
+            voting.castRankedVote(IRV_ELECTION_ID, nullifier, ranking, proofA, proofB, proofC);
+        }
+        console.log("irv ballots:           ", nullifiers.spentCount(IRV_ELECTION_ID));
+        console.log("irv stored ballots:    ", voting.rankedBallotCount(IRV_ELECTION_ID));
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(IRV_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(IRV_ELECTION_ID);
+        (uint256 irvWinner, uint256 irvRounds) = voting.irvWinner(IRV_ELECTION_ID);
+        console.log("irv borda tally Red:   ", tallies[0]);
+        console.log("irv borda tally Blue:  ", tallies[1]);
+        console.log("irv borda tally Green: ", tallies[2]);
+        console.log("irv total votes:       ", total);
+        console.log("irv borda winner:      ", winner);
+        console.log("irv winner:            ", irvWinner);
+        console.log("irv rounds:            ", irvRounds);
+        console.log("irv finalized:         ", finalized);
+        require(winner == 1, "demo: Borda winner should be Blue");
+        require(irvWinner == 0, "demo: IRV winner should be Red");
+        require(irvRounds == 2, "demo: IRV should take 2 rounds");
     }
 }
