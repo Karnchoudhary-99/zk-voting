@@ -89,16 +89,16 @@ limitation is a real gap, not a roadmap promise.
 - Finalizing below the quorum → reverts (`QuorumNotMet`); the quorum
   itself can only be set before the window opens, and a finalized
   election always met its quorum (`test/ZkVotingInvariants.t.sol`,
-  13 invariants, fuzzed).
+  18 invariants, fuzzed).
 - Finalized tallies never change; cancelled tallies stay frozen at
   the cancel-time total; voting ends only move forward; each
   election's pinned verifier always matches its ghost pin
-  (`test/ZkVotingInvariants.t.sol`, 13 invariants, fuzzed).
+  (`test/ZkVotingInvariants.t.sol`, 18 invariants, fuzzed).
 - Approval ballots: an empty bitmask or a bit above the choice count
   → reverts (`InvalidApprovals`); `castVote` on an approval election
   and `castApprovalVote` on a single-choice election → revert
   (`WrongVotingMode`); the fuzz pins the mode per election
-  (`invariant_votingModeMatchesGhost`, 13 invariants, fuzzed) and
+  (`invariant_votingModeMatchesGhost`, 18 invariants, fuzzed) and
   checks approval tally arithmetic — tallies sum to between
   `totalVotes` and `totalVotes * choices`, no tally above
   `totalVotes`.
@@ -154,6 +154,17 @@ limitation is a real gap, not a roadmap promise.
   transparency as at creation — the voter set and root are public,
   and the fuzz pins the on-chain root to the ghost root
   (`invariant_electionVoterRootMatchesGhost`).
+- `pause` / `unpause` are owner-only, so a compromised owner key can
+  halt voting — and a pause left in place past the voting windows
+  kills the elections it was meant to save (windows keep running
+  down in real time). The mitigation is operational: the pause is
+  for triage, not for parking — extend the windows before resuming,
+  announce the pause and the resume publicly, and keep the owner key
+  in a multisig (see the `setVerifier` note above). The pause cannot
+  change any cast ballot or tally: it only blocks new ballots, and
+  a ballot attempted while paused spends no nullifier. The fuzz
+  pins the on-chain flag to the ghost flag
+  (`invariant_pausedStateMatchesGhost`, 18 invariants, fuzzed).
 
 ## Out of scope
 

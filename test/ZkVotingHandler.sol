@@ -98,6 +98,10 @@ contract ZkVotingHandler is Test {
     /// @notice electionId => ballot-chain head (ghost copy of the
     ///   on-chain head: genesis at creation, one step per ballot).
     mapping(uint256 => bytes32) public ghostBallotChainHead;
+    /// @notice Ghost copy of the contract-wide pause flag: the
+    ///   handler flips it with `togglePause` and every cast action
+    ///   no-ops while it is set, mirroring the on-chain guard.
+    bool public ghostPaused;
 
     /// @notice Order of the alt_bn128 scalar field (see `ZkVoting`,
     ///   which holds the same constant): the weighted ballot's bound
@@ -294,8 +298,8 @@ contract ZkVotingHandler is Test {
     /// @notice Cast a ballot for a pooled identity in an election.
     /// @dev No-op unless the election exists, is open, is not finalized,
     ///   the identity was in the election's voter snapshot, the
-    ///   nullifier is unspent there, and the verifier is accepting.
-    ///   Single-choice elections only — approval, ranked and weighted
+    ///   nullifier is unspent there, the verifier is accepting, and
+    ///   the contract is not paused. Single-choice elections only — approval, ranked and weighted
     ///   elections take `castApprovalVote` / `castRankedVote` /
     ///   `castWeightedVote` instead, so a ballot can never be counted
     ///   under the wrong rules.
@@ -304,6 +308,7 @@ contract ZkVotingHandler is Test {
         uint256 electionId = 1 + (electionSeed % electionsCreated);
         if (ghostFinalized[electionId]) return;
         if (ghostCancelled[electionId]) return;
+        if (ghostPaused) return;
         if (ghostIsApproval[electionId] || ghostIsRanked[electionId] || ghostIsWeighted[electionId]) return;
         if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
             return;
@@ -344,6 +349,7 @@ contract ZkVotingHandler is Test {
         uint256 electionId = 1 + (electionSeed % electionsCreated);
         if (ghostFinalized[electionId]) return;
         if (ghostCancelled[electionId]) return;
+        if (ghostPaused) return;
         if (!ghostIsApproval[electionId]) return;
         if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
             return;
@@ -386,6 +392,7 @@ contract ZkVotingHandler is Test {
         uint256 electionId = 1 + (electionSeed % electionsCreated);
         if (ghostFinalized[electionId]) return;
         if (ghostCancelled[electionId]) return;
+        if (ghostPaused) return;
         if (!ghostIsRanked[electionId]) return;
         if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
             return;
@@ -439,6 +446,7 @@ contract ZkVotingHandler is Test {
         uint256 electionId = 1 + (electionSeed % electionsCreated);
         if (ghostFinalized[electionId]) return;
         if (ghostCancelled[electionId]) return;
+        if (ghostPaused) return;
         if (!ghostIsWeighted[electionId]) return;
         if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
             return;
@@ -554,6 +562,24 @@ contract ZkVotingHandler is Test {
     /// @notice Flip verifierB's accept switch.
     function toggleVerifierB() public {
         verifierB.setAccept(!verifierB.accept());
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Flip the contract-wide pause flag.
+    /// @dev The ghost flag follows every flip, and every cast action
+    ///   no-ops while it is set — the same ballots the contract
+    ///   would revert on. Pausing never touches finalized or
+    ///   cancelled elections, and finalize / cancel / extend / attest
+    ///   keep working while paused, so those actions need no guard.
+    function togglePause() public {
+        if (ghostPaused) {
+            voting.unpause();
+        } else {
+            voting.pause();
+        }
+        ghostPaused = !ghostPaused;
         unchecked {
             ++actionsTaken;
         }

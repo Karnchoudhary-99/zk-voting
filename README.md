@@ -27,7 +27,7 @@ a counter.
 - [x] Instant-runoff tally (stored ranked ballots, `irvWinner` view, fuzz + tooling)
 - [x] Weighted voting (weight per voter, weighted tallies, fuzz + tooling)
 - [x] Pre-open voter-root fix (setElectionVoterRoot, operator script, fuzz + demo)
-- [x] Emergency pause (pause/unpause halts ballot casting contract-wide; lifecycle ops keep working)
+- [x] Emergency pause (pause/unpause halts ballot casting contract-wide; lifecycle ops keep working; fuzz + demo)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -417,7 +417,7 @@ already does, via `total_matches`).
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 17 invariants, 256 runs x depth 100,
+  elections, ballots): 18 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -509,12 +509,12 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-210 Foundry tests green: identity scheme (11), voter registry (13),
+218 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (47),
 approval voting (15), ranked voting (16), instant runoff (9), weighted voting (18),
 voter-root fix (8), results attestation (12), ballot chain (11), export results (1),
-off-chain tooling cross-check (7),
-system invariants (17, stateful fuzz:
+off-chain tooling cross-check (7), emergency pause (7),
+system invariants (18, stateful fuzz:
 256 runs x depth 100); plus 79 pytest tests for the Python tooling.
 
 ## License
