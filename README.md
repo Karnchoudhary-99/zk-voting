@@ -107,7 +107,10 @@ ghost pin.
   elections created afterwards — existing elections keep the verifier
   they pinned at creation; see the proof-verification section).
   A misconfigured pin can be fixed before voting opens with
-  `setElectionVerifier`. The authority can
+  `setElectionVerifier`. A voter root built from a stale voter set
+  can be fixed the same way — `setElectionVoterRoot`, also only
+  before voting opens, so no ballot is ever stranded by the change.
+  The authority can
   also stop a broken election (`cancelElection`: one-way, blocks
   further ballots and finalization) or give voters more time
   (`extendVotingWindow`: forward-only, while voting is still open).

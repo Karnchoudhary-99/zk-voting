@@ -24,7 +24,13 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   commitments (see `Merkle.computeRoot`), snapshotted when the
 ///   election is created. Registrations after that snapshot do not
 ///   change the election's root: an election's voter set is fixed at
-///   creation, which is what makes the tally auditable.
+///   creation, which is what makes the tally auditable. If the root
+///   was wrong — a voter set built from stale registrations, say —
+///   the owner can fix it with `setElectionVoterRoot`, but only
+///   before the voting window opens: no ballot can exist yet at that
+///   point (ballots are only accepted inside the window), so the fix
+///   strands nobody's proof. Once voting opens the root is frozen,
+///   exactly like the pinned verifier and the quorum.
 ///
 ///   Each election pins its own verifier at creation (pass
 ///   `address(0)` to use the contract-wide default). Pinning matters
@@ -158,6 +164,7 @@ contract ZkVoting is Ownable {
     event VotingWindowExtended(uint256 indexed electionId, uint256 newVotingEnd);
     event VerifierUpdated(address indexed verifier);
     event ElectionVerifierUpdated(uint256 indexed electionId, address indexed verifier);
+    event ElectionVoterRootUpdated(uint256 indexed electionId, bytes32 indexed newVoterRoot);
     event QuorumUpdated(uint256 indexed electionId, uint256 quorum);
 
     error InvalidChoiceCount(uint256 count);
@@ -539,10 +546,12 @@ contract ZkVoting is Ownable {
     /// @notice Cancel an election before it finalizes.
     /// @dev One-way: a cancelled election accepts no further ballots and
     ///   can never finalize. Used when an election was created with the
-    ///   wrong voter root, window or choices — cancelling is safer than
-    ///   letting a broken election run to a meaningless result. Ballots
-    ///   already cast stay in the tally for the record, but the election
-    ///   has no winner.
+    ///   wrong choices or window — cancelling is safer than letting a
+    ///   broken election run to a meaningless result. A wrong voter
+    ///   root is fixed with `setElectionVoterRoot` instead while the
+    ///   election has not opened yet; cancel is the recovery once
+    ///   voting has started. Ballots already cast stay in the tally
+    ///   for the record, but the election has no winner.
     function cancelElection(uint256 electionId) external onlyOwner {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
@@ -597,6 +606,31 @@ contract ZkVoting is Ownable {
         if (address(verifier_) == address(0)) revert ZeroAddress();
         election.verifier = verifier_;
         emit ElectionVerifierUpdated(electionId, address(verifier_));
+    }
+
+    /// @notice Replace one election's voter root before it opens.
+    /// @dev Only before `votingStart`: once ballots can be cast the
+    ///   root is frozen, so voters' proofs are never invalidated
+    ///   mid-election. The fix window closes exactly when the first
+    ///   ballot could arrive, so no cast ballot is ever stranded by
+    ///   a root change — that is why this is safe where a mid-voting
+    ///   swap would not be. Used to correct a root built from a stale
+    ///   voter set (registrations that landed after the snapshot, a
+    ///   revoked voter still in the root), or to add late-registered
+    ///   voters to an election that has not opened yet. The new root
+    ///   must be non-zero; it is the operator's job to cross-check it
+    ///   against the voter set (see `docs/operator-runbook.md` step 2)
+    ///   before calling — the contract cannot tell a correct root
+    ///   from a wrong one, only a zero one.
+    function setElectionVoterRoot(uint256 electionId, bytes32 newVoterRoot) external onlyOwner {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.finalized) revert AlreadyFinalized(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (block.timestamp >= election.votingStart) revert VotingAlreadyOpen(electionId);
+        if (newVoterRoot == bytes32(0)) revert ZeroVoterRoot();
+        election.voterRoot = newVoterRoot;
+        emit ElectionVoterRootUpdated(electionId, newVoterRoot);
     }
 
     /// @notice Set one election's minimum-turnout quorum before it opens.
