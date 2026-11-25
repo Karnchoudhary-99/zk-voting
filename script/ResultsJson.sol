@@ -6,11 +6,19 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 /// @title ResultsJson — build election-results JSON from on-chain reads
 /// @notice Produces the exact JSON shape the off-chain auditor expects
 ///   (`tools/voter_tool.py audit-results`): election id, title, choices,
-///   voter root, tallies, total, winner, quorum, finalized and cancelled flags.
+///   voter root, tallies, total, winner, quorum, mode, attestation,
+///   finalized and cancelled flags.
 ///   The ballots file is built separately with `ballotsJson`, from the
 ///   nullifiers + choices the operator collected off `BallotCast`
 ///   events — ballots are events, not contract storage, so no contract
 ///   can list them.
+///
+///   The export carries the voting mode (the `VotingMode` enum value)
+///   and the stored results attestation (`ZkVoting.attestationOf`,
+///   `0x000...0` when the election has not been attested yet), so the
+///   auditor can recompute the attestation hash from the exported
+///   fields and check it against the on-chain anchor without a
+///   second read.
 ///
 ///   Used by `script/ExportResults.s.sol` (operator export) and by
 ///   `test/ExportResults.t.sol` (end-to-end check that the export the
@@ -47,12 +55,15 @@ library ResultsJson {
         return json;
     }
 
-    /// @notice Tail of the results JSON: total, winner, quorum, flags.
+    /// @notice Tail of the results JSON: total, winner, quorum, mode,
+    ///   attestation, flags.
     /// @dev Split out of `electionResultsJson`: building the whole
     ///   object in one function overflows the EVM stack (the same
     ///   16-slot limit behind the `getElection` note in ZkVoting).
-    ///   The quorum is read here, not by the caller, for the same
-    ///   reason — an inline external call tips the caller over.
+    ///   The quorum, mode and attestation are read here, not by the
+    ///   caller, for the same reason — an inline external call tips
+    ///   the caller over. The tail is built in two concats for the
+    ///   same reason: one concat holding every field at once overflows.
     function _resultsTail(
         ZkVoting voting,
         uint256 electionId,
@@ -61,7 +72,7 @@ library ResultsJson {
         bool finalized,
         bool cancelled
     ) internal view returns (string memory) {
-        return string.concat(
+        string memory tail = string.concat(
             "],\"total_votes\":",
             _uintToString(totalVotes),
             ",\"winning_choice\":",
@@ -71,8 +82,15 @@ library ResultsJson {
             ",\"finalized\":",
             finalized ? "true" : "false",
             ",\"cancelled\":",
-            cancelled ? "true" : "false",
-            "}"
+            cancelled ? "true" : "false"
+        );
+        return string.concat(
+            tail,
+            ",\"mode\":",
+            _uintToString(uint256(uint8(voting.electionMode(electionId)))),
+            ",\"attestation\":\"",
+            _bytes32ToHex(voting.attestationOf(electionId)),
+            "\"}"
         );
     }
 
