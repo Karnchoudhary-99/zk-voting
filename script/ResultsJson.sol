@@ -7,7 +7,7 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 /// @notice Produces the exact JSON shape the off-chain auditor expects
 ///   (`tools/voter_tool.py audit-results`): election id, title, choices,
 ///   voter root, tallies, total, winner, quorum, mode, attestation,
-///   finalized and cancelled flags.
+///   ballot-chain head, finalized and cancelled flags.
 ///   The ballots file is built separately with `ballotsJson`, from the
 ///   nullifiers + choices the operator collected off `BallotCast`
 ///   events — ballots are events, not contract storage, so no contract
@@ -18,7 +18,11 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///   `0x000...0` when the election has not been attested yet), so the
 ///   auditor can recompute the attestation hash from the exported
 ///   fields and check it against the on-chain anchor without a
-///   second read.
+///   second read. It also carries the ballot-chain head
+///   (`ZkVoting.ballotChainHeadOf`) so the auditor's eleventh check
+///   can recompute the chain from the ballot list and compare — a
+///   head of `0x000...0` means no ballot has been cast yet (the
+///   genesis is never zero, so a zero head is unambiguous).
 ///
 ///   Used by `script/ExportResults.s.sol` (operator export) and by
 ///   `test/ExportResults.t.sol` (end-to-end check that the export the
@@ -90,6 +94,8 @@ library ResultsJson {
             _uintToString(uint256(uint8(voting.electionMode(electionId)))),
             ",\"attestation\":\"",
             _bytes32ToHex(voting.attestationOf(electionId)),
+            "\",\"ballot_chain_head\":\"",
+            _bytes32ToHex(voting.ballotChainHeadOf(electionId)),
             "\"}"
         );
     }

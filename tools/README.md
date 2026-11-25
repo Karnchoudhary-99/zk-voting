@@ -30,13 +30,15 @@ python3 tools/voter_tool.py proof --voters voters.json --index 0
 python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
 
 # 6. For the full independent audit, export the on-chain result and
-#    check it against the ballots and the voter set (10 checks:
+#    check it against the ballots and the voter set (11 checks:
 #    tallies, total, winner, finalization, duplicates, choice range,
 #    voter root, every ballot from a registered voter, the quorum —
 #    the recomputed total must meet the quorum the export carries —
-#    and the attestation: the hash recomputed from the exported
+#    the attestation: the hash recomputed from the exported
 #    fields must match the on-chain anchor when the election was
-#    attested).
+#    attested — and the ballot chain: the head recomputed from the
+#    ballot list, in cast order, must match the export's
+#    `ballot_chain_head`).
 ZK_VOTING=0x... ELECTION_ID=1 forge script script/ExportResults.s.sol --rpc-url <url>
 python3 tools/voter_tool.py audit-results \
   --results exports/election-1-results.json \
@@ -108,13 +110,14 @@ python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode 
 | `audit --ballots FILE --choices N [--mode MODE]` | Recompute a tally; flags duplicate nullifiers and out-of-range choices; exits 1 when invalid. In approval mode (`--mode approval`) each ballot's `choice` is a bitmask and the tallies count one approval per set bit. In ranked mode (`--mode ranked`) each ballot's `choice` is a ranking list and the tallies are Borda scores. In weighted mode (`--mode weighted`) each ballot carries a `weight` and the tallies are weighted sums. |
 | `gen-identities --count N [--seed S] [--weights W1,W2,... \| --random-weights] --out FILE` | Generate a voter set; with `--random-weights` (seeded 1-5) or an explicit `--weights` list each voter also carries a `weight` for weighted elections. |
 | `weighted-leaf --commitment 0x... --weight W` | The weighted leaf for a commitment + weight: `keccak256(abi.encode(commitment, weight))` — the leaf a weighted election's root is built from. |
-| `audit-results --results FILE --ballots FILE --voters FILE --election-id N [--mode MODE]` | Audit an exported on-chain result against its ballots and voter set (10 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters, quorum, attestation); exits 1 on any failure. The export's own `mode` field governs the audit when present; `--mode` is only a fallback for older exports. The attestation check runs only when the export carries a non-zero attestation. |
+| `audit-results --results FILE --ballots FILE --voters FILE --election-id N [--mode MODE]` | Audit an exported on-chain result against its ballots and voter set (11 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters, quorum, attestation, ballot chain); exits 1 on any failure. The export's own `mode` field governs the audit when present; `--mode` is only a fallback for older exports. The attestation check runs only when the export carries a non-zero attestation; the ballot-chain check runs only when it carries a non-zero `ballot_chain_head`. |
 | `attestation-hash --results FILE [--mode MODE]` | Compute the attestation hash of an exported result (`keccak256(abi.encode(electionId, mode, voterRoot, tallies, totalVotes, winningChoice, quorum))`) — the hash `ZkVoting.attestationOf` stores. Compare it with the on-chain anchor before trusting an export. |
+| `ballot-chain --ballots FILE --election-id N [--mode MODE]` | Recompute an election's ballot-chain head from its ballots, in cast order (`keccak256(prevHead, nullifier, voteData)` from the genesis) — the head `ZkVoting.ballotChainHeadOf` stores. Compare it with the on-chain head (or the export's `ballot_chain_head`) before trusting a ballot list: a dropped, reordered or altered ballot recomputes to a different head. |
 | `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. For an approval ballot, `--choice` is the bitmask; for a ranked ballot, the packed ranking (see `pack-ranking`); for a weighted ballot, the bound (choice, weight) value — use `check-receipt --mode weighted` instead of computing it by hand. |
 | `pack-ranking --ranking R1,R2,...` | Pack a ranking (most preferred first) into the uint256 a ranked ballot carries in its proof and `BallotCast` event, e.g. `2,0,1` → `258`. |
 | `irv --ballots FILE --choices N` | Instant-runoff winner for a ranked election, recomputed from its ballots (ranking lists, or the packed uint256 `BallotCast` carries); prints the winner, the rounds run, and the per-round first-preference counts. The Borda winner stays the finalized result — IRV is the second opinion. |
 | `check-receipt --receipt R --ballots FILE --election-id N [--mode MODE]` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. Pass `--mode ranked` for a ranked ballot list (receipts there use the packed ranking) or `--mode weighted` for a weighted one (receipts there use the bound (choice, weight) value). |
-| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] [--mode MODE] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the audit verdict (9 checks when `--quorum` is set); exits 1 if the audit fails. In approval mode (`--mode approval`) each ballot approves a random non-empty subset of the choices, carried as a bitmask. In ranked mode (`--mode ranked`) each ballot ranks every choice in a random order, carried as a ranking list, and the summary also prints the instant-runoff winner next to the Borda one. In weighted mode (`--mode weighted`) each voter gets a seeded weight 1-5, the root is built over the weighted leaves, and each ballot carries its voter's weight. |
+| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] [--mode MODE] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally, the ballot-chain head and the audit verdict (10 checks when `--quorum` is set); exits 1 if the audit fails. In approval mode (`--mode approval`) each ballot approves a random non-empty subset of the choices, carried as a bitmask. In ranked mode (`--mode ranked`) each ballot ranks every choice in a random order, carried as a ranking list, and the summary also prints the instant-runoff winner next to the Borda one. In weighted mode (`--mode weighted`) each voter gets a seeded weight 1-5, the root is built over the weighted leaves, and each ballot carries its voter's weight. |
 
 ## Voter-set file format
 

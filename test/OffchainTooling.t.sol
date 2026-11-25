@@ -110,4 +110,30 @@ contract OffchainToolingTest is Test {
         bytes32 expected = 0x3dbe767f42eafa8befd816f71d9a0cb160a771596ccc712551ee6cc6fc2d3846;
         assertEq(voting.computeAttestationHash(1, 0, EXPECTED_ROOT, tallies, 3, 0, 0), expected);
     }
+
+    /// @notice The Python ballot-chain head matches the contract's,
+    ///   for the export's shape (election 1, the seed-42 fixture
+    ///   voters, three ballots for choices 0, 1, 0 in cast order —
+    ///   the same ballots `ExportResultsTest` exports). The head is
+    ///   recomputed here from the pure helpers, step by step, and
+    ///   must equal the value `tools/voter_tool.py ballot-chain`
+    ///   prints for the same ballots — pinned in
+    ///   `tools/test_voter_tool.py` as `CHAIN_HEAD_1`.
+    function test_pythonBallotChainHeadMatchesOnChain() public view {
+        string memory json = vm.readFile(VOTERS);
+        bytes32[] memory nullifiers = new bytes32[](3);
+        uint256[] memory choices = new uint256[](3);
+        choices[0] = 0;
+        choices[1] = 1;
+        choices[2] = 0;
+        for (uint256 i = 0; i < 3; ++i) {
+            uint256 nullifierSecret = vm.parseJsonUint(json, _key(".voters", i, "nullifier_secret"));
+            nullifiers[i] = Identity.computeNullifier(nullifierSecret, 1);
+        }
+        bytes32 head = voting.computeBallotChainGenesis(1);
+        for (uint256 i = 0; i < 3; ++i) {
+            head = voting.computeBallotChainStep(head, nullifiers[i], choices[i]);
+        }
+        assertEq(head, 0xb25a2bdd689f94d1343ef7b15b821789847799664e7474b2ff534b6177d15e9e);
+    }
 }

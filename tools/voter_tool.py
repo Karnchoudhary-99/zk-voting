@@ -31,6 +31,7 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py audit-results --results exports/election-1-results.json \\
         --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json --election-id 1
     python3 tools/voter_tool.py attestation-hash --results exports/election-1-results.json
+    python3 tools/voter_tool.py ballot-chain --ballots exports/election-1-ballots.json --election-id 1
     python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \\
         --voters-out sim-voters.json --ballots-out sim-ballots.json
 """
@@ -69,6 +70,10 @@ __all__ = [
     "compute_receipt",
     "receipt_for_ballot",
     "compute_attestation_hash",
+    "ballot_vote_data",
+    "compute_ballot_chain_genesis",
+    "compute_ballot_chain_step",
+    "compute_ballot_chain",
 ]
 
 #: Voting modes by name, in ``ZkVoting.VotingMode`` enum order.
@@ -241,6 +246,35 @@ def compute_receipt(nullifier: bytes, choice: int, election_id: int) -> bytes:
     return keccak256(_u256(int.from_bytes(nullifier, "big")) + _u256(choice) + _u256(election_id))
 
 
+def ballot_vote_data(ballot: dict, mode: str = "single") -> int:
+    """The vote data one ballot chains and proves — its fourth public input.
+
+    The value ``ZkVoting`` binds into the proof and steps into the
+    ballot chain: the choice in single mode, the approval bitmask in
+    approval mode, the packed ranking in ranked mode (a ballot's
+    ``choice`` is the ranking list there), and the bound (choice,
+    weight) value in weighted mode (the ballot carries a ``"weight"``).
+    The same value feeds ``receipt_for_ballot`` — a receipt and a
+    chain step commit to the same ballot content.
+    """
+    choice = ballot["choice"]
+    if mode == "ranked":
+        # A ballot's ``choice`` is the ranking list — unless it was
+        # collected from ``BallotCast`` events, which carry the packed
+        # uint256 instead; a packed value is already the vote data
+        # and passes through (see ``compute_irv`` for the same
+        # tolerance).
+        if not isinstance(choice, int) or isinstance(choice, bool):
+            choice = pack_ranking(choice)
+    elif mode == "weighted":
+        if "weight" not in ballot:
+            raise ValueError("weighted ballot needs a 'weight' field")
+        choice = bind_choice_weight(choice, ballot["weight"])
+    if not isinstance(choice, int) or isinstance(choice, bool):
+        raise ValueError("ballot choice must be an integer (ranked ballots need --mode ranked)")
+    return choice
+
+
 def receipt_for_ballot(ballot: dict, election_id: int, mode: str = "single") -> bytes:
     """Receipt of one ballot dict (``{"nullifier": "0x...", "choice": int}``).
 
@@ -252,16 +286,9 @@ def receipt_for_ballot(ballot: dict, election_id: int, mode: str = "single") -> 
     value ``ZkVoting.castWeightedVote`` binds into the proof — so
     pass ``mode="weighted"`` for those.
     """
-    choice = ballot["choice"]
-    if mode == "ranked":
-        choice = pack_ranking(choice)
-    elif mode == "weighted":
-        if "weight" not in ballot:
-            raise ValueError("weighted ballot needs a 'weight' field")
-        choice = bind_choice_weight(choice, ballot["weight"])
-    if not isinstance(choice, int) or isinstance(choice, bool):
-        raise ValueError("ballot choice must be an integer (ranked ballots need --mode ranked)")
-    return compute_receipt(bytes.fromhex(ballot["nullifier"][2:]), choice, election_id)
+    return compute_receipt(
+        bytes.fromhex(ballot["nullifier"][2:]), ballot_vote_data(ballot, mode), election_id
+    )
 
 
 def _mode_value(mode: int | str) -> int:
@@ -319,6 +346,64 @@ def compute_attestation_hash(
     )
     tail = _u256(len(tallies)) + b"".join(_u256(tally) for tally in tallies)
     return keccak256(head + tail)
+
+
+def compute_ballot_chain_genesis(election_id: int) -> bytes:
+    """Genesis head of an election's ballot chain.
+
+    ``keccak256(abi.encode("ZkVoting.ballotChain", electionId))`` —
+    mirrors ``ZkVoting.computeBallotChainGenesis`` exactly. The
+    ``abi.encode`` of the label is its offset word (64 — the head
+    holds two words, the offset and the election id), the election
+    id, then the length word (20) and the 20 label bytes padded to
+    32. The genesis binds the election id and nothing else, so a
+    pre-open voter-root fix — which changes no ballot — leaves the
+    chain intact.
+    """
+    if not isinstance(election_id, int) or isinstance(election_id, bool) or election_id < 0:
+        raise ValueError("election_id must be a non-negative integer, got %r" % (election_id,))
+    label = b"ZkVoting.ballotChain"
+    return keccak256(
+        _u256(64) + _u256(election_id) + _u256(len(label)) + label + b"\x00" * (32 - len(label))
+    )
+
+
+def compute_ballot_chain_step(prev_head: bytes, nullifier: bytes, vote_data: int) -> bytes:
+    """One step of an election's ballot chain.
+
+    ``keccak256(abi.encodePacked(prevHead, nullifier, voteData))`` —
+    mirrors ``ZkVoting.computeBallotChainStep`` exactly. All three
+    inputs are 32-byte values, so the packed encoding is
+    unambiguous. ``vote_data`` is the ballot's fourth public input
+    (see ``ballot_vote_data``), so the step commits to exactly what
+    the proof bound the ballot to.
+    """
+    if len(prev_head) != 32 or len(nullifier) != 32:
+        raise ValueError("chain step inputs must be 32 bytes")
+    if not isinstance(vote_data, int) or isinstance(vote_data, bool) or vote_data < 0:
+        raise ValueError("vote_data must be a non-negative integer, got %r" % (vote_data,))
+    return keccak256(prev_head + nullifier + _u256(vote_data))
+
+
+def compute_ballot_chain(ballots: list[dict], election_id: int, mode: str = "single") -> bytes:
+    """Head of an election's ballot chain, recomputed from its ballots.
+
+    Folds ``compute_ballot_chain_step`` over the ballots in the
+    order given — cast order, as collected from ``BallotCast``
+    events — starting from the genesis head. A ballot list that
+    drops, inserts, reorders or alters a ballot recomputes to a
+    different head, so comparing this against
+    ``ZkVoting.ballotChainHeadOf`` is the tamper check: it must
+    match exactly. ``mode`` picks the vote data per ballot (see
+    ``ballot_vote_data``); an empty ballot list returns the genesis.
+    """
+    head = compute_ballot_chain_genesis(election_id)
+    for ballot in ballots:
+        nullifier = ballot["nullifier"]
+        if not isinstance(nullifier, str) or not nullifier.startswith("0x"):
+            raise ValueError("ballot nullifier must be a 0x hex string, got %r" % (nullifier,))
+        head = compute_ballot_chain_step(head, bytes.fromhex(nullifier[2:]), ballot_vote_data(ballot, mode))
+    return head
 
 
 # ---------------------------------------------------------------------------
@@ -752,6 +837,13 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
       tampered export fails this check even when its tallies still
       add up. An export without an attestation (not yet attested)
       skips the check.
+    * when the export carries a non-zero ``ballot_chain_head``
+      (written by ``script/ResultsJson.sol`` from
+      ``ZkVoting.ballotChainHeadOf``), the head recomputed from the
+      ballot list (``compute_ballot_chain``, in cast order) matches
+      it — a ballot list that drops, inserts, reorders or alters a
+      ballot fails this check even when its tallies still add up. An
+      export without a chain head skips the check.
 
     When the export carries a ``mode`` (``script/ResultsJson.sol``
     writes the ``VotingMode`` enum value), that mode governs the
@@ -830,6 +922,14 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
                 checks["attestation_matches"] = anchored == recomputed_hash
         except (ValueError, TypeError):
             checks["attestation_matches"] = False
+    chain_head = results.get("ballot_chain_head")
+    if isinstance(chain_head, str) and chain_head.startswith("0x"):
+        try:
+            anchored_head = bytes.fromhex(chain_head[2:])
+            if anchored_head != bytes(32):
+                checks["ballot_chain_matches"] = anchored_head == compute_ballot_chain(ballots, election_id, mode)
+        except (ValueError, TypeError):
+            checks["ballot_chain_matches"] = False
     return {
         "checks": checks,
         "recomputed": recomputed,
@@ -855,9 +955,10 @@ def simulate_election(
     real election day. The result carries the voter set, the root, the
     ballot list (``{"nullifier": "0x...", "choice": int}``, the same
     shape ``audit`` and ``audit-results`` read), each voter's ballot
-    receipt, the recomputed tally, and the full ``audit_results``
-    verdict on the simulated result (8 checks, plus a quorum check
-    when ``quorum`` is set).
+    receipt, the recomputed tally, the ballot-chain head for the
+    simulated ballots, and the full ``audit_results`` verdict on the
+    simulated result (tallies, finalization, duplicates, voter root,
+    quorum, attestation and ballot-chain checks).
 
     ``mode`` is ``"single"`` (default), ``"approval"``, ``"ranked"`` or
     ``"weighted"``: in approval mode each ballot approves a random non-empty subset of
@@ -933,6 +1034,7 @@ def simulate_election(
         receipts[index] = "0x" + compute_receipt(nullifier, receipt_choice, election_id).hex()
 
     recomputed = audit_ballots(ballots, choice_count, mode=mode)
+    chain_head = compute_ballot_chain(ballots, election_id, mode)
     results = {
         "election_id": election_id,
         "title": "Simulated election",
@@ -944,6 +1046,7 @@ def simulate_election(
         "quorum": quorum,
         "finalized": True,
         "cancelled": False,
+        "ballot_chain_head": "0x" + chain_head.hex(),
     }
     audit = audit_results(results, ballots, voters, election_id, mode=mode)
     simulated = {
@@ -958,6 +1061,7 @@ def simulate_election(
         "winning_choice": recomputed["winning_choice"],
         "quorum": quorum,
         "quorum_met": recomputed["total_votes"] >= quorum,
+        "ballot_chain_head": "0x" + chain_head.hex(),
         "audit": audit,
     }
     if mode == "ranked" and ballots:
@@ -1162,6 +1266,15 @@ def main(argv: list[str] | None = None) -> int:
     attestation_hash_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
                                     help="voting mode (default single; the export's own mode field wins when present)")
 
+    ballot_chain_p = sub.add_parser(
+        "ballot-chain",
+        help="recompute an election's ballot-chain head from its ballots (compare with ZkVoting.ballotChainHeadOf)",
+    )
+    ballot_chain_p.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    ballot_chain_p.add_argument("--election-id", type=int, required=True)
+    ballot_chain_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                                help="voting mode (default single)")
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -1278,6 +1391,10 @@ def main(argv: list[str] | None = None) -> int:
                 results["winning_choice"],
                 results.get("quorum", 0),
             )))
+        elif args.command == "ballot-chain":
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            print(_hex(compute_ballot_chain(ballot_list, args.election_id, mode=args.mode)))
         elif args.command == "verify":
             siblings = [_parse_hex(p.strip()) for p in args.proof.split(",") if p.strip()]
             valid = verify_proof(_parse_hex(args.root), _parse_hex(args.leaf), siblings)
@@ -1317,6 +1434,7 @@ def main(argv: list[str] | None = None) -> int:
                 "winning_choice": result["winning_choice"],
                 "quorum": result["quorum"],
                 "quorum_met": result["quorum_met"],
+                "ballot_chain_head": result["ballot_chain_head"],
                 "audit_valid": result["audit"]["valid"],
                 "audit_checks": result["audit"]["checks"],
             }

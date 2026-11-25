@@ -9,7 +9,7 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 13,625 | 13,953 | 10,951 |
+| ZkVoting | 14,166 | 14,494 | 10,410 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
 | MockVerifier | 1,310 | 1,419 | 23,266 |
@@ -27,9 +27,9 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**4,646,720 gas** in one script run. (`ZkVoting` grew by 945 bytes
-of runtime with the results-attestation storage and hash; deployment
-is up ~190k gas from the pre-attestation 4,457,202.)
+**4,755,233 gas** in one script run. (`ZkVoting` grew by 541 bytes
+of runtime with the ballot-chain head storage and the genesis/step
+helpers; deployment is up ~109k gas from the pre-chain 4,646,720.)
 
 ## Happy-path calls
 
@@ -38,36 +38,37 @@ included), so treat them as upper bounds on the call itself:
 
 | Flow | Snapshot test | Gas (test total) |
 | --- | --- | --- |
-| Create election | `test_createElectionStoresFields` | 275,011 |
-| Cast a ballot (MockVerifier) | `test_castVoteTalliesAndSpendsNullifier` | 485,525 |
-| Finalize (3 ballots, winner picked) | `test_finalizePicksWinner` | 605,538 |
-| Double-vote rejection | `test_castVoteRejectsDoubleVote` | 507,198 |
-| Cancel an election (1 ballot, then blocked vote + finalize) | `test_cancelElectionBlocksVotesAndFinalize` | 521,854 |
-| Extend the voting window | `test_extendVotingWindowMovesEndLater` | 493,966 |
-| Swap an election's verifier before it opens | `test_setElectionVerifierBeforeOpen` | 701,177 |
-| Pin an explicit verifier + ballot | `test_createElectionPinsExplicitVerifier` | 897,602 |
-| Set a quorum before the window opens | `test_setQuorumStoresAndEmits` | 273,224 |
-| Finalize below quorum (reverts, 1 of 2 ballots) | `test_finalizeRejectsBelowQuorum` | 506,350 |
-| Create approval election | `test_createApprovalElectionPinsMode` | 541,084 |
-| Cast an approval ballot (MockVerifier) | `test_castApprovalVoteTalliesEachApprovedChoice` | 551,310 |
-| Finalize approval election (3 ballots) | `test_approvalFinalizeWinnerIsMostApprovals` | 675,892 |
-| Create ranked election | `test_createRankedElectionPinsMode` | 541,128 |
-| Cast a ranked ballot (MockVerifier) | `test_castRankedVoteScoresBordaPoints` | 597,689 |
-| Finalize ranked election (3 ballots) | `test_rankedFinalizeWinnerIsHighestBordaScore` | 771,642 |
-| Instant-runoff winner (5 ballots, 2 rounds) | `test_irvCanDisagreeWithBorda` | 885,117 |
-| Create weighted election | `test_createWeightedElectionPinsMode` | 541,129 |
-| Cast a weighted ballot (MockVerifier) | `test_castWeightedVoteTalliesByWeight` | 638,357 |
-| Weighted winner by weight, not ballots | `test_weightedWinnerIsHighestWeightNotMostBallots` | 1,061,121 |
-| Quorum counts ballots, not weight | `test_quorumCountsBallotsNotWeight` | 1,037,763 |
-| Fix an election's voter root before it opens | `test_fixRootBeforeOpenUpdatesRoot` | 275,502 |
-| Attest a finalized result (2 ballots, hash stored) | `test_attestStoresHashOfFinalizedResult` | 631,709 |
-| Ballot after a root fix verifies against the new root | `test_ballotAfterFixVerifiesAgainstNewRoot` | 488,718 |
+| Create election | `test_createElectionStoresFields` | 297,335 |
+| Cast a ballot (MockVerifier) | `test_castVoteTalliesAndSpendsNullifier` | 510,350 |
+| Finalize (3 ballots, winner picked) | `test_finalizePicksWinner` | 635,213 |
+| Double-vote rejection | `test_castVoteRejectsDoubleVote` | 531,935 |
+| Cancel an election (1 ballot, then blocked vote + finalize) | `test_cancelElectionBlocksVotesAndFinalize` | 546,701 |
+| Extend the voting window | `test_extendVotingWindowMovesEndLater` | 518,791 |
+| Swap an election's verifier before it opens | `test_setElectionVerifierBeforeOpen` | 723,424 |
+| Pin an explicit verifier + ballot | `test_createElectionPinsExplicitVerifier` | 922,318 |
+| Set a quorum before the window opens | `test_setQuorumStoresAndEmits` | 295,512 |
+| Finalize below quorum (reverts, 1 of 2 ballots) | `test_finalizeRejectsBelowQuorum` | 531,153 |
+| Create approval election | `test_createApprovalElectionPinsMode` | 585,840 |
+| Cast an approval ballot (MockVerifier) | `test_castApprovalVoteTalliesEachApprovedChoice` | 576,172 |
+| Finalize approval election (3 ballots) | `test_approvalFinalizeWinnerIsMostApprovals` | 705,590 |
+| Create ranked election | `test_createRankedElectionPinsMode` | 585,884 |
+| Cast a ranked ballot (MockVerifier) | `test_castRankedVoteScoresBordaPoints` | 622,513 |
+| Finalize ranked election (3 ballots) | `test_rankedFinalizeWinnerIsHighestBordaScore` | 801,270 |
+| Instant-runoff winner (5 ballots, 2 rounds) | `test_irvCanDisagreeWithBorda` | 919,483 |
+| Create weighted election | `test_createWeightedElectionPinsMode` | 585,863 |
+| Cast a weighted ballot (MockVerifier) | `test_castWeightedVoteTalliesByWeight` | 668,431 |
+| Weighted winner by weight, not ballots | `test_weightedWinnerIsHighestWeightNotMostBallots` | 1,118,645 |
+| Quorum counts ballots, not weight | `test_quorumCountsBallotsNotWeight` | 1,090,215 |
+| Fix an election's voter root before it opens | `test_fixRootBeforeOpenUpdatesRoot` | 297,902 |
+| Attest a finalized result (2 ballots, hash stored) | `test_attestStoresHashOfFinalizedResult` | 659,024 |
+| Ballot after a root fix verifies against the new root | `test_ballotAfterFixVerifiesAgainstNewRoot` | 513,565 |
+| Ballot chain: two ballots, head recomputed | `test_headAfterTwoBallots` | 584,123 |
 | Register a voter | `test_registerMarksVoterRegistered` | 85,074 |
 | Spend a nullifier | `test_spendMarksNullifierSpent` | 62,891 |
 
 ## Invariant fuzz cost
 
-`ZkVotingInvariantsTest`: 16 invariants, 256 runs x depth 100
+`ZkVotingInvariantsTest`: 17 invariants, 256 runs x depth 100
 (25,600 handler calls per invariant, 0 reverts). Full suite runs in
 ~80s locally; the invariant suite dominates that time, as expected
 for stateful fuzzing.
@@ -86,4 +87,7 @@ for stateful fuzzing.
   for the order of magnitude of a pairing check.
 - `castVote` writes two fresh storage slots on the first ballot of
   an election (tally + nullifier); repeat ballots in the same
-  election are cheaper because the tally slot is already warm.
+  election are cheaper because the tally slot is already warm. The
+  ballot-chain head slot is seeded at creation (the genesis hash),
+  so each ballot updates it rather than creating it — the chain
+  costs one `SSTORE` update per ballot on top of the tally write.

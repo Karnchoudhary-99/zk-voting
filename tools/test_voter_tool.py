@@ -21,8 +21,12 @@ from voter_tool import (  # noqa: E402
     SCALAR_FIELD,
     audit_ballots,
     audit_results,
+    ballot_vote_data,
     bind_choice_weight,
     compute_attestation_hash,
+    compute_ballot_chain,
+    compute_ballot_chain_genesis,
+    compute_ballot_chain_step,
     compute_commitment,
     compute_irv,
     compute_receipt,
@@ -62,6 +66,16 @@ ROOT_3 = bytes.fromhex("94d55511e2cd01446dc134fc93c756e30ad45ca03e67b29b32fbcc9b
 #: seed-42 root, tallies [2, 1], total 3, winner 0, quorum 0) — pinned
 #: on-chain in test/OffchainTooling.t.sol.
 ATTESTATION_HASH_1 = "0x3dbe767f42eafa8befd816f71d9a0cb160a771596ccc712551ee6cc6fc2d3846"
+
+#: Ballot-chain head of the audit fixture (election 1, seed-42
+#: voters, three ballots for choices 0, 1, 0 in cast order) — pinned
+#: on-chain in test/OffchainTooling.t.sol.
+CHAIN_HEAD_1 = "0xb25a2bdd689f94d1343ef7b15b821789847799664e7474b2ff534b6177d15e9e"
+
+#: Genesis head of election 1's ballot chain — pinned on-chain in
+#: test/OffchainTooling.t.sol (via the debug run that caught the
+#: offset-64 layout).
+CHAIN_GENESIS_1 = "0x2f88709a067dc413a12f51a391a58921d88f447f70eaa3064e126a432cb0b171"
 
 
 def test_keccak256_vectors():
@@ -505,6 +519,131 @@ def test_audit_results_without_attestation_skips_check():
     report = audit_results(results, ballots, voters, election_id=1)
     assert "attestation_matches" not in report["checks"]
     assert report["valid"] is True
+
+
+def test_ballot_chain_genesis_matches_on_chain():
+    assert "0x" + compute_ballot_chain_genesis(1).hex() == CHAIN_GENESIS_1
+    # The genesis binds the election id: a different election starts
+    # from a different head, so chains can never collide.
+    assert compute_ballot_chain_genesis(2) != compute_ballot_chain_genesis(1)
+    # An empty ballot list chains to the genesis — the head of an
+    # election with no ballots yet.
+    assert compute_ballot_chain([], 1) == compute_ballot_chain_genesis(1)
+    with pytest.raises(ValueError):
+        compute_ballot_chain_genesis(-1)
+
+
+def test_ballot_chain_head_matches_on_chain():
+    _, ballots, _ = _audit_fixture()
+    assert "0x" + compute_ballot_chain(ballots, 1).hex() == CHAIN_HEAD_1
+    # One step at a time reaches the same head as the fold.
+    head = compute_ballot_chain_genesis(1)
+    for ballot, choice in zip(ballots, [0, 1, 0]):
+        head = compute_ballot_chain_step(
+            head, bytes.fromhex(ballot["nullifier"][2:]), choice
+        )
+    assert "0x" + head.hex() == CHAIN_HEAD_1
+
+
+def test_ballot_chain_commits_to_order_and_content():
+    _, ballots, _ = _audit_fixture()
+    head = compute_ballot_chain(ballots, 1)
+    # Reordering the same ballots changes the head.
+    assert compute_ballot_chain(list(reversed(ballots)), 1) != head
+    # Altering one ballot's choice changes the head.
+    altered = [dict(b) for b in ballots]
+    altered[1] = dict(altered[1], choice=0)
+    assert compute_ballot_chain(altered, 1) != head
+    # Dropping a ballot changes the head.
+    assert compute_ballot_chain(ballots[:2], 1) != head
+    # A ballot from another election (different nullifier) changes it.
+    foreign = [dict(b) for b in ballots]
+    foreign[0] = dict(
+        foreign[0],
+        nullifier="0x" + compute_nullifier(0xB001, 2).hex(),
+    )
+    assert compute_ballot_chain(foreign, 1) != head
+
+
+def test_ballot_vote_data_per_mode():
+    single = {"nullifier": "0x" + "00" * 32, "choice": 1}
+    assert ballot_vote_data(single, "single") == 1
+    approval = {"nullifier": "0x" + "00" * 32, "choice": 5}
+    assert ballot_vote_data(approval, "approval") == 5
+    ranked = {"nullifier": "0x" + "00" * 32, "choice": [1, 2, 0]}
+    assert ballot_vote_data(ranked, "ranked") == 33
+    # A ranked ballot collected from BallotCast carries the packed
+    # value already; it passes through unchanged.
+    packed = {"nullifier": "0x" + "00" * 32, "choice": 33}
+    assert ballot_vote_data(packed, "ranked") == 33
+    weighted = {"nullifier": "0x" + "00" * 32, "choice": 0, "weight": 3}
+    assert ballot_vote_data(weighted, "weighted") == bind_choice_weight(0, 3)
+    with pytest.raises(ValueError):
+        ballot_vote_data({"nullifier": "0x" + "00" * 32, "choice": 0}, "weighted")
+    with pytest.raises(ValueError):
+        ballot_vote_data({"nullifier": "0x" + "00" * 32, "choice": [0, 0, 1]}, "ranked")
+
+
+def test_audit_results_ballot_chain_check():
+    results, ballots, voters = _audit_fixture()
+    results["mode"] = 0
+    results["ballot_chain_head"] = CHAIN_HEAD_1
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["checks"]["ballot_chain_matches"] is True
+    assert report["valid"] is True
+    # A reordered ballot list fails the chain check even though the
+    # tallies still add up — the chain commits to cast order.
+    report = audit_results(results, list(reversed(ballots)), voters, election_id=1)
+    assert report["checks"]["tallies_match"] is True
+    assert report["checks"]["ballot_chain_matches"] is False
+    assert report["valid"] is False
+    # A dropped ballot fails the chain check (and the tally check).
+    report = audit_results(results, ballots[:2], voters, election_id=1)
+    assert report["checks"]["ballot_chain_matches"] is False
+    assert report["valid"] is False
+    # A tampered head fails the check.
+    results["ballot_chain_head"] = "0x" + "00" * 31 + "01"
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["checks"]["ballot_chain_matches"] is False
+    assert report["valid"] is False
+
+
+def test_audit_results_without_ballot_chain_head_skips_check():
+    results, ballots, voters = _audit_fixture()
+    assert "ballot_chain_head" not in results
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert "ballot_chain_matches" not in report["checks"]
+    assert report["valid"] is True
+    # The zero head (an election with no ballots yet, or an export
+    # written before the chain existed) also skips the check.
+    results["ballot_chain_head"] = "0x" + "00" * 32
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert "ballot_chain_matches" not in report["checks"]
+    assert report["valid"] is True
+
+
+def test_cli_ballot_chain(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    _, ballots, _ = _audit_fixture()
+    ballots_file = tmp_path / "ballots.json"
+    ballots_file.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+    run = _run_cli("ballot-chain", "--ballots", str(ballots_file), "--election-id", "1", cwd=repo)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == CHAIN_HEAD_1
+    # Reordering the file reorders the chain, so the head changes.
+    ballots_file.write_text(json.dumps({"ballots": list(reversed(ballots))}), encoding="utf-8")
+    reordered = _run_cli("ballot-chain", "--ballots", str(ballots_file), "--election-id", "1", cwd=repo)
+    assert reordered.returncode == 0, reordered.stderr
+    assert reordered.stdout.strip() != CHAIN_HEAD_1
+
+
+def test_simulate_election_ballot_chain_head_audited():
+    result = simulate_election(10, 3, seed=7, election_id=1, turnout=0.8, mode="single")
+    assert result["ballot_chain_head"] == "0x" + compute_ballot_chain(
+        result["ballots"], 1, "single"
+    ).hex()
+    assert result["audit"]["checks"]["ballot_chain_matches"] is True
+    assert result["audit"]["valid"] is True
 
 
 def test_audit_results_export_mode_governs():
