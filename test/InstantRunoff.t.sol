@@ -21,8 +21,10 @@ contract InstantRunoffTest is Test {
     bytes32 internal voterRoot;
 
     // Five voters, so the Borda/IRV disagreement test has its 2-2-1 split.
-    uint256[5] internal secrets = [uint256(0xA11CE), uint256(0xB0B5), uint256(0xCAFE), uint256(0xD00D), uint256(0xE771)];
-    uint256[5] internal nullifierSecrets = [uint256(0xB001), uint256(0xB002), uint256(0xB003), uint256(0xB004), uint256(0xB005)];
+    uint256[5] internal secrets =
+        [uint256(0xA11CE), uint256(0xB0B5), uint256(0xCAFE), uint256(0xD00D), uint256(0xE771)];
+    uint256[5] internal nullifierSecrets =
+        [uint256(0xB001), uint256(0xB002), uint256(0xB003), uint256(0xB004), uint256(0xB005)];
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
