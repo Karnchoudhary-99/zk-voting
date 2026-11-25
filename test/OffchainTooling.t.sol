@@ -4,6 +4,9 @@ pragma solidity 0.8.24;
 import {Test} from "forge-std/Test.sol";
 import {Identity} from "../src/Identity.sol";
 import {Merkle} from "../src/Merkle.sol";
+import {MockVerifier} from "../src/MockVerifier.sol";
+import {NullifierRegistry} from "../src/NullifierRegistry.sol";
+import {ZkVoting} from "../src/ZkVoting.sol";
 
 /// @title OffchainToolingTest — the Python tool agrees with the contracts
 /// @notice Cross-language check: `tools/voter_tool.py` generated
@@ -19,6 +22,17 @@ contract OffchainToolingTest is Test {
 
     // The root `voter_tool.py root` prints for the seed-42 fixture.
     bytes32 internal constant EXPECTED_ROOT = 0xb475aee5e49a5c022b66b25eb3928df14f71fbe5f3db23fe6d835f7dfcc0816c;
+
+    /// @notice A deployed voting contract, for the pure helpers that
+    ///   need an instance to call (the attestation hash below).
+    ZkVoting internal voting;
+
+    function setUp() public {
+        MockVerifier verifier = new MockVerifier();
+        NullifierRegistry nullifiers = new NullifierRegistry();
+        voting = new ZkVoting(verifier, nullifiers);
+        nullifiers.transferOwnership(address(voting));
+    }
 
     function _key(string memory base, uint256 i, string memory field) internal pure returns (string memory) {
         return string.concat(base, "[", vm.toString(i), "].", field);
@@ -82,5 +96,18 @@ contract OffchainToolingTest is Test {
         assertEq(bound03, 2577630772108221013586040361252492008018693695147191812427360132165073972990);
         uint256 bound12 = uint256(keccak256(abi.encode(uint256(1), uint256(2)))) % scalarField;
         assertEq(bound12, 17856212038068422348937662473302114032147350344021172871924595963388108456668);
+    }
+
+    /// @notice The Python attestation hash matches the contract's, for
+    ///   the export's shape (election 1, single mode, the seed-42
+    ///   fixture root, tallies [2, 1], total 3, winner 0, quorum 0 —
+    ///   the same result `ExportResultsTest` exports). Pinned in
+    ///   `tools/test_voter_tool.py` as `ATTESTATION_HASH_1`.
+    function test_pythonAttestationHashMatchesOnChain() public view {
+        uint256[] memory tallies = new uint256[](2);
+        tallies[0] = 2;
+        tallies[1] = 1;
+        bytes32 expected = 0x3dbe767f42eafa8befd816f71d9a0cb160a771596ccc712551ee6cc6fc2d3846;
+        assertEq(voting.computeAttestationHash(1, 0, EXPECTED_ROOT, tallies, 3, 0, 0), expected);
     }
 }
