@@ -1,7 +1,7 @@
 # Gas report — ZK Voting
 
 Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
-2026-11-24. Sources: `forge snapshot` (`.gas-snapshot`),
+2026-11-25. Sources: `forge snapshot` (`.gas-snapshot`),
 `forge build --sizes`, `forge script script/Deploy.s.sol`
 (full deployment, no broadcast).
 
@@ -9,10 +9,10 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 10,874 | 11,202 | 13,702 |
+| ZkVoting | 11,228 | 11,556 | 13,348 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
-| MockVerifier | 1,253 | 1,362 | 23,323 |
+| MockVerifier | 1,310 | 1,419 | 23,266 |
 | NullifierRegistry | 853 | 944 | 23,723 |
 | MerkleWrapper (script-only) | 1,224 | 1,253 | 23,352 |
 | Identity (library) | 85 | 135 | 24,491 |
@@ -27,9 +27,9 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**4,095,033 gas** in one script run. (`ZkVoting` grew by 1,283 bytes
-of runtime with weighted voting; deployment is up
-~257k gas from the pre-weighted 3,837,750.)
+**4,166,020 gas** in one script run. (`ZkVoting` grew by 354 bytes
+of runtime with the voter-root fix; deployment is up
+~71k gas from the pre-fix 4,095,033.)
 
 ## Happy-path calls
 
@@ -38,32 +38,34 @@ included), so treat them as upper bounds on the call itself:
 
 | Flow | Snapshot test | Gas (test total) |
 | --- | --- | --- |
-| Create election | `test_createElectionStoresFields` | 274,423 |
-| Cast a ballot (MockVerifier) | `test_castVoteTalliesAndSpendsNullifier` | 462,398 |
-| Finalize (3 ballots, winner picked) | `test_finalizePicksWinner` | 581,509 |
-| Double-vote rejection | `test_castVoteRejectsDoubleVote` | 483,720 |
-| Cancel an election (1 ballot, then blocked vote + finalize) | `test_cancelElectionBlocksVotesAndFinalize` | 498,705 |
-| Extend the voting window | `test_extendVotingWindowMovesEndLater` | 470,838 |
-| Swap an election's verifier before it opens | `test_setElectionVerifierBeforeOpen` | 666,660 |
-| Pin an explicit verifier + ballot | `test_createElectionPinsExplicitVerifier` | 840,613 |
-| Set a quorum before the window opens | `test_setQuorumStoresAndEmits` | 272,570 |
-| Finalize below quorum (reverts, 1 of 2 ballots) | `test_finalizeRejectsBelowQuorum` | 483,268 |
-| Create approval election | `test_createApprovalElectionPinsMode` | 541,172 |
-| Cast an approval ballot (MockVerifier) | `test_castApprovalVoteTalliesEachApprovedChoice` | 529,123 |
-| Finalize approval election (3 ballots) | `test_approvalFinalizeWinnerIsMostApprovals` | 653,264 |
-| Create ranked election | `test_createRankedElectionPinsMode` | 541,128 |
-| Cast a ranked ballot (MockVerifier) | `test_castRankedVoteScoresBordaPoints` | 531,122 |
-| Finalize ranked election (3 ballots) | `test_rankedFinalizeWinnerIsHighestBordaScore` | 659,762 |
+| Create election | `test_createElectionStoresFields` | 275,011 |
+| Cast a ballot (MockVerifier) | `test_castVoteTalliesAndSpendsNullifier` | 485,525 |
+| Finalize (3 ballots, winner picked) | `test_finalizePicksWinner` | 605,538 |
+| Double-vote rejection | `test_castVoteRejectsDoubleVote` | 507,198 |
+| Cancel an election (1 ballot, then blocked vote + finalize) | `test_cancelElectionBlocksVotesAndFinalize` | 521,854 |
+| Extend the voting window | `test_extendVotingWindowMovesEndLater` | 493,966 |
+| Swap an election's verifier before it opens | `test_setElectionVerifierBeforeOpen` | 701,177 |
+| Pin an explicit verifier + ballot | `test_createElectionPinsExplicitVerifier` | 897,602 |
+| Set a quorum before the window opens | `test_setQuorumStoresAndEmits` | 273,224 |
+| Finalize below quorum (reverts, 1 of 2 ballots) | `test_finalizeRejectsBelowQuorum` | 506,350 |
+| Create approval election | `test_createApprovalElectionPinsMode` | 541,084 |
+| Cast an approval ballot (MockVerifier) | `test_castApprovalVoteTalliesEachApprovedChoice` | 551,310 |
+| Finalize approval election (3 ballots) | `test_approvalFinalizeWinnerIsMostApprovals` | 675,892 |
+| Create ranked election | `test_createRankedElectionPinsMode` | 541,150 |
+| Cast a ranked ballot (MockVerifier) | `test_castRankedVoteScoresBordaPoints` | 553,266 |
+| Finalize ranked election (3 ballots) | `test_rankedFinalizeWinnerIsHighestBordaScore` | 682,173 |
 | Create weighted election | `test_createWeightedElectionPinsMode` | 541,129 |
-| Cast a weighted ballot (MockVerifier) | `test_castWeightedVoteTalliesByWeight` | 615,852 |
-| Weighted winner by weight, not ballots | `test_weightedWinnerIsHighestWeightNotMostBallots` | 1,038,310 |
-| Quorum counts ballots, not weight | `test_quorumCountsBallotsNotWeight` | 1,015,323 |
+| Cast a weighted ballot (MockVerifier) | `test_castWeightedVoteTalliesByWeight` | 638,357 |
+| Weighted winner by weight, not ballots | `test_weightedWinnerIsHighestWeightNotMostBallots` | 1,061,121 |
+| Quorum counts ballots, not weight | `test_quorumCountsBallotsNotWeight` | 1,037,763 |
+| Fix an election's voter root before it opens | `test_fixRootBeforeOpenUpdatesRoot` | 275,502 |
+| Ballot after a root fix verifies against the new root | `test_ballotAfterFixVerifiesAgainstNewRoot` | 488,718 |
 | Register a voter | `test_registerMarksVoterRegistered` | 85,074 |
 | Spend a nullifier | `test_spendMarksNullifierSpent` | 62,891 |
 
 ## Invariant fuzz cost
 
-`ZkVotingInvariantsTest`: 13 invariants, 256 runs x depth 100
+`ZkVotingInvariantsTest`: 14 invariants, 256 runs x depth 100
 (25,600 handler calls per invariant, 0 reverts). Full suite runs in
 ~80s locally; the invariant suite dominates that time, as expected
 for stateful fuzzing.

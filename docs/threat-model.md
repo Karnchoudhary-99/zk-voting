@@ -128,6 +128,18 @@ limitation is a real gap, not a roadmap promise.
   affects elections created afterwards; changing an existing
   election's pin needs `setElectionVerifier` before its window opens,
   and neither call can touch an election that is already voting.
+- `setElectionVoterRoot` can only run before the window opens, so it
+  can never strand a cast ballot — no ballot can exist yet at that
+  point. But it is also owner-only and the contract cannot tell a
+  correct root from a wrong one (only a zero root reverts): a
+  malicious or careless authority can swap in a root over a
+  hand-picked voter set, exactly as it could by creating the
+  election with that root in the first place. The fix adds no new
+  trust: it only removes the need to cancel and recreate an
+  election when the root was wrong. The mitigation is the same
+  transparency as at creation — the voter set and root are public,
+  and the fuzz pins the on-chain root to the ghost root
+  (`invariant_electionVoterRootMatchesGhost`).
 
 ## Out of scope
 
