@@ -415,7 +415,8 @@ contract Demo is Script {
         greenFirst[0] = 2;
         greenFirst[1] = 0;
         greenFirst[2] = 1;
-        uint256[5] memory nullifierSecrets = [uint256(0xB001), uint256(0xB002), uint256(0xB003), uint256(0xB004), uint256(0xB005)];
+        uint256[5] memory nullifierSecrets =
+            [uint256(0xB001), uint256(0xB002), uint256(0xB003), uint256(0xB004), uint256(0xB005)];
         for (uint256 i = 0; i < 5; ++i) {
             uint256[] memory ranking = i < 2 ? redFirst : i < 4 ? blueFirst : greenFirst;
             bytes32 nullifier = Identity.computeNullifier(nullifierSecrets[i], IRV_ELECTION_ID);
