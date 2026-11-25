@@ -17,7 +17,8 @@ a counter.
 - [x] Invariant fuzz tests + gas report
 - [x] Off-chain voter tooling (Python: commitments, roots, proofs, tally audit)
 - [x] Election administration (cancel, extend window, threat model, runbook)
-- [x] Independent results audit (export script + 9-check audit vs ballots and voter set)
+- [x] Independent results audit (export script + 10-check audit vs ballots and voter set)
+- [x] Results attestation (on-chain anchor of the finalized result hash; tooling mirror + audit check)
 - [x] Per-election verifier pinning (each election pins its verifier at creation; pre-open swap, frozen once voting opens)
 - [x] Quorum / minimum turnout (setQuorum, finalize gate, simulate --quorum)
 - [x] Approval voting (bitmask ballots, per-election mode, fuzz + tooling)
@@ -318,16 +319,18 @@ python3 tools/voter_tool.py audit-results \
   --voters tools/fixtures/voter-set.json --election-id 1
 ```
 
-It checks 9 things and exits non-zero if any fails: the exported
+It checks 10 things and exits non-zero if any fails: the exported
 tallies/total/winner recompute from the ballots, the election is
 finalized and not cancelled, no duplicate nullifiers, no out-of-range
 choices, the exported voter root is the Merkle root of the voter set,
 every ballot's nullifier derives from a registered voter's
 nullifier secret for this election — so a phantom ballot from outside
-the voter set fails the audit even when its tally adds up — and the
+the voter set fails the audit even when its tally adds up — the
 recomputed total meets the exported quorum (the export always carries
-one now; exports written before quorums existed skip that check).
-`test/ExportResults.t.sol` runs a real election and writes both export
+one now; exports written before quorums existed skip that check),
+and — when the election was attested — the attestation hash recomputed
+from the exported fields matches the on-chain anchor (exports from
+unattested elections skip that check). `test/ExportResults.t.sol` runs a real election and writes both export
 files, and CI audits them with the same command above.
 
 Each voter can also check their own ballot was counted: `receipt
@@ -338,11 +341,39 @@ electionId))`), and `check-receipt --receipt <it> --ballots
 against the published ballot list — without revealing which
 commitment voted.
 
+## Results attestation (done)
+
+After `finalize`, the authority can anchor the result on-chain with
+`attestResults(electionId)` (owner-only, once): it stores
+`keccak256(abi.encode(electionId, mode, voterRoot, tallies,
+totalVotes, winningChoice, quorum))` — the hash `ZkVoting`
+exposes as the public pure `computeAttestationHash` — and emits it
+as `ResultsAttested`. The hash binds the result to the exact rules
+it was counted under (the mode byte) and the voter set it was
+counted from (the root), so a tampered export hashes differently.
+`script/AttestResults.s.sol` is the operator-side script
+(`ZKVOTING=0x... ELECTION_ID=1 forge script
+script/AttestResults.s.sol --broadcast`), and the export carries
+the mode and the stored hash, so the auditor needs no second read:
+`attestation-hash --results exports/election-1-results.json`
+prints the hash the tool computes from the export, and
+`audit-results` checks it against the anchor as its 10th check.
+One-shot by design — the finalized state the hash covers is
+immutable, so there is nothing legitimate to re-attest — and
+attesting before finalization reverts (`NotFinalized`).
+
+Honest limitation: the attestation is evidence, not proof. A
+compromised operator key could attest a wrong result — the anchor
+only proves *some* authority published *that* hash. What catches
+a wrong attestation is the audit itself: it recomputes the tally
+from the ballots, so an attested result whose tallies do not add
+up fails the other nine checks first.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 15 invariants, 256 runs x depth 100,
+  elections, ballots): 16 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -355,10 +386,13 @@ commitment voted.
   ghosts — and,
   for approval elections, the tallies sum to between totalVotes and
   totalVotes * choices with no tally above totalVotes, and the
-  on-chain mode always matches the ghost mode.
+  on-chain mode always matches the ghost mode. A 16th invariant pins
+  every stored results attestation to the hash recomputed from the
+  ghost state, so the anchor always matches the result it claims
+  to anchor.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 11,228 bytes runtime), full-system
-  deployment at 4,166,020 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 13,625 bytes runtime), full-system
+  deployment at 4,646,720 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
@@ -429,12 +463,12 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-183 Foundry tests green: identity scheme (11), voter registry (13),
-nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (48),
+197 Foundry tests green: identity scheme (11), voter registry (13),
+nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (47),
 approval voting (15), ranked voting (16), instant runoff (9), weighted voting (18),
-voter-root fix (8), off-chain tooling cross-check (5),
-system invariants (15, stateful fuzz:
-256 runs x depth 100); plus 65 pytest tests for the Python tooling.
+voter-root fix (8), results attestation (12), export results (1), off-chain tooling cross-check (6),
+system invariants (16, stateful fuzz:
+256 runs x depth 100); plus 71 pytest tests for the Python tooling.
 
 ## License
 

@@ -30,6 +30,7 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py irv --ballots ballots.json --choices 3
     python3 tools/voter_tool.py audit-results --results exports/election-1-results.json \\
         --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json --election-id 1
+    python3 tools/voter_tool.py attestation-hash --results exports/election-1-results.json
     python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \\
         --voters-out sim-voters.json --ballots-out sim-ballots.json
 """
@@ -67,7 +68,13 @@ __all__ = [
     "compute_irv",
     "compute_receipt",
     "receipt_for_ballot",
+    "compute_attestation_hash",
 ]
+
+#: Voting modes by name, in ``ZkVoting.VotingMode`` enum order.
+VOTING_MODES = {"single": 0, "approval": 1, "ranked": 2, "weighted": 3}
+#: Voting mode names by ``VotingMode`` enum value.
+MODE_NAMES = {value: name for name, value in VOTING_MODES.items()}
 
 #: Order of the alt_bn128 scalar field (mirrors ``ZkVoting``'s internal
 #: constant): public inputs must be below this, so the weighted ballot's
@@ -255,6 +262,63 @@ def receipt_for_ballot(ballot: dict, election_id: int, mode: str = "single") -> 
     if not isinstance(choice, int) or isinstance(choice, bool):
         raise ValueError("ballot choice must be an integer (ranked ballots need --mode ranked)")
     return compute_receipt(bytes.fromhex(ballot["nullifier"][2:]), choice, election_id)
+
+
+def _mode_value(mode: int | str) -> int:
+    """A voting mode as its ``ZkVoting.VotingMode`` enum value.
+
+    Accepts a mode name (``"single"`` = 0, ``"approval"`` = 1,
+    ``"ranked"`` = 2, ``"weighted"`` = 3) or the enum value itself.
+    """
+    if isinstance(mode, str):
+        if mode not in VOTING_MODES:
+            raise ValueError("unknown voting mode %r" % (mode,))
+        return VOTING_MODES[mode]
+    if isinstance(mode, int) and not isinstance(mode, bool) and 0 <= mode <= 3:
+        return mode
+    raise ValueError("voting mode must be a name or an enum value 0-3, got %r" % (mode,))
+
+
+def compute_attestation_hash(
+    election_id: int,
+    mode: int | str,
+    voter_root: bytes | str,
+    tallies: list[int],
+    total_votes: int,
+    winning_choice: int,
+    quorum: int,
+) -> bytes:
+    """Results attestation hash, mirroring ``ZkVoting.computeAttestationHash``.
+
+    ``keccak256(abi.encode(electionId, mode, voterRoot, tallies,
+    totalVotes, winningChoice, quorum))`` — the hash the authority
+    anchors on-chain with ``attestResults`` after finalization, and
+    the hash the auditor recomputes from the exported result to
+    check the anchor. The ``abi.encode`` layout is reproduced
+    exactly, including the dynamic-array encoding: the tallies sit
+    behind an offset word (7 static words = 224 bytes), then a
+    length word, then one word per tally. A result that differs in
+    any field — a tampered tally, a different mode or quorum — hashes
+    differently, so the check fails.
+    """
+    if isinstance(voter_root, str):
+        voter_root = bytes.fromhex(voter_root[2:] if voter_root.startswith("0x") else voter_root)
+    if len(voter_root) != 32:
+        raise ValueError("voter_root must be 32 bytes, got %d" % len(voter_root))
+    for value in list(tallies) + [election_id, total_votes, winning_choice, quorum]:
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError("attestation inputs must be non-negative integers, got %r" % (value,))
+    head = (
+        _u256(election_id)
+        + _u256(_mode_value(mode))
+        + voter_root
+        + _u256(7 * 32)  # offset to the dynamic tallies array
+        + _u256(total_votes)
+        + _u256(winning_choice)
+        + _u256(quorum)
+    )
+    tail = _u256(len(tallies)) + b"".join(_u256(tally) for tally in tallies)
+    return keccak256(head + tail)
 
 
 # ---------------------------------------------------------------------------
@@ -680,7 +744,19 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
       writes it from ``ZkVoting.quorumOf``), the recomputed total
       meets it — an export without a quorum field is audited as if
       there were none, so exports written before quorums existed
-      still pass.
+      still pass;
+    * when the export carries a non-zero ``attestation`` (written by
+      ``script/ResultsJson.sol`` from ``ZkVoting.attestationOf``),
+      the hash recomputed from the exported fields
+      (``compute_attestation_hash``) matches the anchored hash — a
+      tampered export fails this check even when its tallies still
+      add up. An export without an attestation (not yet attested)
+      skips the check.
+
+    When the export carries a ``mode`` (``script/ResultsJson.sol``
+    writes the ``VotingMode`` enum value), that mode governs the
+    audit — it is the on-chain truth — and the ``mode`` argument is
+    only a fallback for exports written before the field existed.
 
     ``mode`` is ``"single"`` (default), ``"approval"``, ``"ranked"`` or
     ``"weighted"`` and must match the election's voting mode: in approval mode each
@@ -700,6 +776,10 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
     voter set — only that they disagree, which is exactly what an
     independent auditor needs to know.
     """
+    # The export's mode is the on-chain truth when present.
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
     choice_count = len(results["choices"])
     recomputed = audit_ballots(ballots, choice_count, mode=mode)
 
@@ -733,6 +813,23 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
     }
     if "quorum" in results:
         checks["quorum_met"] = recomputed["total_votes"] >= results["quorum"]
+    attestation = results.get("attestation")
+    if isinstance(attestation, str) and attestation.startswith("0x"):
+        try:
+            anchored = bytes.fromhex(attestation[2:])
+            if anchored != bytes(32):
+                recomputed_hash = compute_attestation_hash(
+                    election_id,
+                    mode,
+                    exported_root,
+                    list(results.get("tallies", [])),
+                    results.get("total_votes", 0),
+                    results.get("winning_choice", 0),
+                    results.get("quorum", 0),
+                )
+                checks["attestation_matches"] = anchored == recomputed_hash
+        except (ValueError, TypeError):
+            checks["attestation_matches"] = False
     return {
         "checks": checks,
         "recomputed": recomputed,
@@ -1055,7 +1152,15 @@ def main(argv: list[str] | None = None) -> int:
     audit_results_p.add_argument("--voters", required=True, help="voter-set JSON file")
     audit_results_p.add_argument("--election-id", type=int, required=True)
     audit_results_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
-                                 help="voting mode of the exported election (default single)")
+                                 help="voting mode of the exported election (default single; the export's own mode field wins when present)")
+
+    attestation_hash_p = sub.add_parser(
+        "attestation-hash",
+        help="compute the attestation hash of an exported result (compare with ZkVoting.attestationOf)",
+    )
+    attestation_hash_p.add_argument("--results", required=True, help="JSON file written by script/ExportResults.s.sol")
+    attestation_hash_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                                    help="voting mode (default single; the export's own mode field wins when present)")
 
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
@@ -1157,6 +1262,22 @@ def main(argv: list[str] | None = None) -> int:
             result = audit_results(results, ballot_list, voters, args.election_id, mode=args.mode)
             print(json.dumps(result, indent=2))
             return 0 if result["valid"] else 1
+        elif args.command == "attestation-hash":
+            with open(args.results, encoding="utf-8") as handle:
+                results = json.load(handle)
+            mode = args.mode
+            exported_mode = results.get("mode")
+            if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+                mode = MODE_NAMES.get(exported_mode, mode)
+            print(_hex(compute_attestation_hash(
+                results["election_id"],
+                mode,
+                results["voter_root"],
+                list(results["tallies"]),
+                results["total_votes"],
+                results["winning_choice"],
+                results.get("quorum", 0),
+            )))
         elif args.command == "verify":
             siblings = [_parse_hex(p.strip()) for p in args.proof.split(",") if p.strip()]
             valid = verify_proof(_parse_hex(args.root), _parse_hex(args.leaf), siblings)

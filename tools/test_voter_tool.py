@@ -22,6 +22,7 @@ from voter_tool import (  # noqa: E402
     audit_ballots,
     audit_results,
     bind_choice_weight,
+    compute_attestation_hash,
     compute_commitment,
     compute_irv,
     compute_receipt,
@@ -56,6 +57,11 @@ NULLIFIERS_ELECTION_1 = [
     bytes.fromhex("5c26c8450e42b4729904ca67437e6acd73a6ee64a73758346171c3e7f66f927d"),
 ]
 ROOT_3 = bytes.fromhex("94d55511e2cd01446dc134fc93c756e30ad45ca03e67b29b32fbcc9b5f5ae229")
+
+#: Attestation hash of the audit fixture (election 1, single mode,
+#: seed-42 root, tallies [2, 1], total 3, winner 0, quorum 0) — pinned
+#: on-chain in test/OffchainTooling.t.sol.
+ATTESTATION_HASH_1 = "0x3dbe767f42eafa8befd816f71d9a0cb160a771596ccc712551ee6cc6fc2d3846"
 
 
 def test_keccak256_vectors():
@@ -438,6 +444,99 @@ def test_audit_results_without_quorum_skips_quorum_check():
     report = audit_results(results, ballots, voters, election_id=1)
     assert "quorum_met" not in report["checks"]
     assert report["valid"] is True
+
+
+def test_compute_attestation_hash_matches_on_chain():
+    voters = generate_voter_set(5, seed=42)
+    root = merkle_root(voter_commitments(voters))
+    hashed = compute_attestation_hash(1, "single", root, [2, 1], 3, 0, 0)
+    assert "0x" + hashed.hex() == ATTESTATION_HASH_1
+    # Mode by name and by enum value hash identically.
+    assert compute_attestation_hash(1, 0, root, [2, 1], 3, 0, 0) == hashed
+    # Any field change changes the hash: mode, quorum, tallies.
+    assert compute_attestation_hash(1, "approval", root, [2, 1], 3, 0, 0) != hashed
+    assert compute_attestation_hash(1, "single", root, [2, 1], 3, 0, 2) != hashed
+    assert compute_attestation_hash(1, "single", root, [1, 2], 3, 1, 0) != hashed
+
+
+def test_compute_attestation_hash_rejects_bad_inputs():
+    voters = generate_voter_set(5, seed=42)
+    root = merkle_root(voter_commitments(voters))
+    with pytest.raises(ValueError):
+        compute_attestation_hash(1, "single", b"\x00" * 31, [2, 1], 3, 0, 0)
+    with pytest.raises(ValueError):
+        compute_attestation_hash(1, "plurality", root, [2, 1], 3, 0, 0)
+    with pytest.raises(ValueError):
+        compute_attestation_hash(1, "single", root, [-1, 4], 3, 0, 0)
+
+
+def test_audit_results_attestation_check():
+    results, ballots, voters = _audit_fixture()
+    results["mode"] = 0
+    results["quorum"] = 0
+    results["attestation"] = ATTESTATION_HASH_1
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["checks"]["attestation_matches"] is True
+    assert report["valid"] is True
+    # A tampered anchor fails the check even though the tallies add up.
+    results["attestation"] = "0x" + "00" * 31 + "01"
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["checks"]["attestation_matches"] is False
+    assert report["valid"] is False
+    # A tampered tally fails both its own check and the attestation:
+    # the anchor was computed over the real result.
+    results["attestation"] = ATTESTATION_HASH_1
+    results["tallies"] = [1, 2]
+    results["winning_choice"] = 1
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["checks"]["tallies_match"] is False
+    assert report["checks"]["attestation_matches"] is False
+    assert report["valid"] is False
+
+
+def test_audit_results_without_attestation_skips_check():
+    results, ballots, voters = _audit_fixture()
+    assert "attestation" not in results
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert "attestation_matches" not in report["checks"]
+    assert report["valid"] is True
+    # The zero hash (not yet attested) also skips the check.
+    results["attestation"] = "0x" + "00" * 32
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert "attestation_matches" not in report["checks"]
+    assert report["valid"] is True
+
+
+def test_audit_results_export_mode_governs():
+    # The export's mode is the on-chain truth: passing the wrong
+    # --mode cannot override it.
+    results, ballots, voters = _audit_fixture()
+    results["mode"] = 0
+    report = audit_results(results, ballots, voters, election_id=1, mode="approval")
+    assert report["valid"] is True
+    # But an export whose mode disagrees with its ballots fails:
+    # single-choice ballots do not recompute as approval tallies.
+    results["mode"] = 1
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["valid"] is False
+
+
+def test_cli_attestation_hash(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results, _, _ = _audit_fixture()
+    results["mode"] = 0
+    results["quorum"] = 0
+    results_file = tmp_path / "results.json"
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    run = _run_cli("attestation-hash", "--results", str(results_file), cwd=repo)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == ATTESTATION_HASH_1
+    # Tampering the export changes the hash the tool computes.
+    results["tallies"] = [1, 2]
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    tampered = _run_cli("attestation-hash", "--results", str(results_file), cwd=repo)
+    assert tampered.returncode == 0, tampered.stderr
+    assert tampered.stdout.strip() != ATTESTATION_HASH_1
 
 
 def test_cli_simulate_election_writes_files_and_prints_summary(tmp_path):

@@ -51,6 +51,11 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      the win to Blue with 6 points, but instant runoff eliminates
 ///      Green in round 1 and Red wins 3-2 in round 2, so the demo
 ///      prints both winners side by side.
+///   12. results attestation: the first election (finalized in step
+///      6) is anchored on-chain with `attestResults`, and the stored
+///      hash is checked against the hash recomputed from the chain's
+///      own reads — the same check the off-chain auditor runs
+///      against the export.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -169,6 +174,11 @@ contract Demo is Script {
         // disagree — the finalized winner is Borda's, IRV is the
         // second opinion printed next to it.
         _irvDemo(voting, nullifiers);
+
+        // Results attestation: anchor the first election's finalized
+        // result on-chain and check the anchor against a recomputation
+        // from the chain's own reads.
+        _attestationDemo(voting);
 
         vm.stopBroadcast();
     }
@@ -440,5 +450,41 @@ contract Demo is Script {
         require(winner == 1, "demo: Borda winner should be Blue");
         require(irvWinner == 0, "demo: IRV winner should be Red");
         require(irvRounds == 2, "demo: IRV should take 2 rounds");
+    }
+
+    /// @notice Results-attestation half of the demo, split out like
+    ///   the other steps: the first election (finalized in step 6) is
+    ///   attested, and the stored hash is checked against the hash
+    ///   recomputed from the chain's own reads — the same check the
+    ///   off-chain auditor runs against the export.
+    function _attestationDemo(ZkVoting voting) internal {
+        require(voting.attestationOf(ELECTION_ID) == bytes32(0), "demo: election 1 already attested");
+        voting.attestResults(ELECTION_ID);
+        (,, uint256 winner,) = voting.results(ELECTION_ID);
+        bytes32 expected = _attestationHash(voting, ELECTION_ID, winner);
+        console.log("attested election:     ", ELECTION_ID);
+        console.log("attestation hash:");
+        console.logBytes32(voting.attestationOf(ELECTION_ID));
+        require(voting.attestationOf(ELECTION_ID) == expected, "demo: attestation != recomputed hash");
+    }
+
+    /// @notice The attestation hash recomputed from on-chain reads.
+    /// @dev Split out of `_attestationDemo` for the same stack reason
+    ///   as the other demo halves: holding both `results` and
+    ///   `getElection` locals in one function overflows the EVM stack.
+    function _attestationHash(ZkVoting voting, uint256 electionId, uint256 winner) internal view returns (bytes32) {
+        uint8 mode = uint8(voting.electionMode(electionId));
+        uint256 quorum = voting.quorumOf(electionId);
+        bytes32 root;
+        uint256[] memory tallies;
+        uint256 total;
+        {
+            (,, bytes32 r,,,, bool finalized,, uint256[] memory t, uint256 tot) = voting.getElection(electionId);
+            require(finalized, "demo: election not finalized");
+            root = r;
+            tallies = t;
+            total = tot;
+        }
+        return voting.computeAttestationHash(electionId, mode, root, tallies, total, winner, quorum);
     }
 }

@@ -14,8 +14,8 @@ import {ResultsJson} from "../script/ResultsJson.sol";
 /// @title ExportResultsTest — the export the auditor reads is the export the chain holds
 /// @notice Runs a full election with the seed-42 fixture voter set
 ///   (`tools/fixtures/voter-set.json`, 5 voters), casts three ballots
-///   (choices 0, 1, 0), finalizes, and writes the two files the
-///   auditor consumes:
+///   (choices 0, 1, 0), finalizes, attests the result on-chain, and
+///   writes the two files the auditor consumes:
 ///     exports/election-1-results.json — on-chain results (via ResultsJson)
 ///     exports/election-1-ballots.json — the three ballots (nullifier + choice)
 ///   Then it parses both files back and asserts the values, so a drift
@@ -104,6 +104,10 @@ contract ExportResultsTest is Test {
         vm.warp(block.timestamp + 1 hours + 1);
         voting.finalize(electionId);
 
+        // Anchor the result on-chain before exporting, so the export
+        // carries a real attestation for the auditor to check.
+        voting.attestResults(electionId);
+
         vm.createDir("exports", true);
         string memory resultsJson = ResultsJson.electionResultsJson(voting, electionId);
         vm.writeFile("exports/election-1-results.json", resultsJson);
@@ -122,6 +126,9 @@ contract ExportResultsTest is Test {
         assertEq(vm.parseJsonUint(readBack, ".quorum"), 0);
         assertTrue(vm.parseJsonBool(readBack, ".finalized"));
         assertFalse(vm.parseJsonBool(readBack, ".cancelled"));
+        assertEq(vm.parseJsonUint(readBack, ".mode"), 0);
+        assertEq(vm.parseJsonBytes32(readBack, ".attestation"), voting.attestationOf(electionId));
+        assertTrue(voting.attestationOf(electionId) != bytes32(0));
 
         string memory ballotsBack = vm.readFile("exports/election-1-ballots.json");
         assertEq(vm.parseJsonUint(ballotsBack, ".ballots[0].choice"), 0);
