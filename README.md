@@ -17,8 +17,9 @@ a counter.
 - [x] Invariant fuzz tests + gas report
 - [x] Off-chain voter tooling (Python: commitments, roots, proofs, tally audit)
 - [x] Election administration (cancel, extend window, threat model, runbook)
-- [x] Independent results audit (export script + 10-check audit vs ballots and voter set)
+- [x] Independent results audit (export script + 11-check audit vs ballots and voter set)
 - [x] Results attestation (on-chain anchor of the finalized result hash; tooling mirror + audit check)
+- [x] Ballot chain (tamper-evident hash chain over cast ballots; tooling mirror + audit check)
 - [x] Per-election verifier pinning (each election pins its verifier at creation; pre-open swap, frozen once voting opens)
 - [x] Quorum / minimum turnout (setQuorum, finalize gate, simulate --quorum)
 - [x] Approval voting (bitmask ballots, per-election mode, fuzz + tooling)
@@ -367,13 +368,46 @@ compromised operator key could attest a wrong result — the anchor
 only proves *some* authority published *that* hash. What catches
 a wrong attestation is the audit itself: it recomputes the tally
 from the ballots, so an attested result whose tallies do not add
-up fails the other nine checks first.
+up fails the other ten checks first.
+
+## Ballot chain (done)
+
+Every election also holds a tamper-evident ballot chain: a running
+hash head, seeded at creation from the election id alone
+(`computeBallotChainGenesis`) and stepped on every cast ballot
+with `keccak256(prevHead, nullifier, voteData)`, where `voteData`
+is the ballot's fourth public input — the choice, the approval
+bitmask, the packed ranking, or the bound choice-weight value.
+The head therefore commits to the exact ballots cast, in the exact
+order they were cast: a dropped, inserted, reordered or altered
+ballot recomputes to a different head. Each step emits
+`BallotChained(electionId, ballotIndex, newHead)`, so an auditor
+can replay the chain from events alone, and `ballotChainHeadOf`
+reads the current head (it is the genesis hash before any ballot
+is cast). The chain is independent of the voter root on purpose —
+a pre-open root fix changes no ballot and leaves the chain intact.
+
+The off-chain tool mirrors the chain exactly
+(`compute_ballot_chain`, `ballot-chain --ballots ballots.json
+--election-id N`), the export carries the head
+(`ballot_chain_head`), and `audit-results` checks it as its 11th
+check: the head recomputed from the ballot list must equal the
+exported head. A ballot list that drops, reorders or alters a
+ballot fails that check even when its tallies still add up.
+
+Honest limitation: the chain adds tamper evidence, not privacy —
+nullifiers and vote contents are already public in the ballot
+events. And the chain only covers ballots the operator publishes:
+a ballot withheld from the published list is invisible to the
+audit (its nullifier is unspent on-chain, so a careful auditor
+compares the ballot count against `totalVotes` too — the audit
+already does, via `total_matches`).
 
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 16 invariants, 256 runs x depth 100,
+  elections, ballots): 17 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -389,10 +423,12 @@ up fails the other nine checks first.
   on-chain mode always matches the ghost mode. A 16th invariant pins
   every stored results attestation to the hash recomputed from the
   ghost state, so the anchor always matches the result it claims
-  to anchor.
+  to anchor. A 17th pins every election's ballot-chain head to the
+  ghost chain recomputed from the ballots the handler cast, in cast
+  order — so no ballot is ever counted without being chained.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 13,625 bytes runtime), full-system
-  deployment at 4,646,720 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 14,166 bytes runtime), full-system
+  deployment at 4,755,233 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
@@ -463,12 +499,13 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-197 Foundry tests green: identity scheme (11), voter registry (13),
+210 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (47),
 approval voting (15), ranked voting (16), instant runoff (9), weighted voting (18),
-voter-root fix (8), results attestation (12), export results (1), off-chain tooling cross-check (6),
-system invariants (16, stateful fuzz:
-256 runs x depth 100); plus 71 pytest tests for the Python tooling.
+voter-root fix (8), results attestation (12), ballot chain (11), export results (1),
+off-chain tooling cross-check (7),
+system invariants (17, stateful fuzz:
+256 runs x depth 100); plus 79 pytest tests for the Python tooling.
 
 ## License
 

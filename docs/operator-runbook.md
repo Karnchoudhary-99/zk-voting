@@ -228,12 +228,15 @@ python3 tools/voter_tool.py audit-results \
 
 The audit recomputes the tally from the ballots and checks it against
 the exported on-chain result, the voter root against the voter set,
-and every ballot's nullifier against a registered voter (10 checks,
+and every ballot's nullifier against a registered voter (11 checks,
 exit non-zero on any failure — the 9th is the quorum check: the
-recomputed total must meet the quorum the export carries — and the
-10th is the attestation check: the hash recomputed from the exported
+recomputed total must meet the quorum the export carries — the 10th
+is the attestation check: the hash recomputed from the exported
 fields must match the on-chain anchor, when the election was
-attested). A failed audit does not say which side
+attested — and the 11th is the ballot-chain check: the head
+recomputed from the ballot list, in cast order, must match the
+`ballot_chain_head` the export carries, when the election has
+ballots). A failed audit does not say which side
 is wrong — the export, the ballot list, or the voter set — only that
 they disagree: stop, find the mismatch, and do not publish until it
 passes. The quick tally-only check (`audit --ballots ballots.json

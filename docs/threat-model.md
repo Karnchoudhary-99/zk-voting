@@ -13,6 +13,7 @@ limitation is a real gap, not a roadmap promise.
 | The voter set is fixed per election | `voterRoot` is snapshotted at `createElection`; later registrations cannot change it. |
 | Results are final once finalized | `finalize` is one-way; tallies are immutable after it. |
 | A published result is anchored on-chain | After `finalize`, `attestResults` stores the hash of the finalized result (`keccak256(abi.encode(electionId, mode, voterRoot, tallies, totalVotes, winningChoice, quorum))`); the export carries the mode and the stored hash, and `audit-results` checks the recomputed hash against the anchor. A tampered export fails the check. |
+| Cast ballots cannot be silently dropped, reordered or altered | Each election's ballot chain (`keccak256(prevHead, nullifier, voteData)`, stepped on every ballot) commits to the exact ballots cast, in cast order. The export carries the head and `audit-results` recomputes it from the ballot list as its 11th check. A ballot list that drops, reorders or alters a ballot fails the check even when its tallies still add up. The chain only covers ballots the operator publishes: a ballot withheld from the published list is invisible to the audit (its nullifier is unspent on-chain, so compare the ballot count against `totalVotes`). |
 | A broken election can be stopped | `cancelElection` (owner-only, pre-finalize) blocks further ballots and finalization. |
 | Ballots are counted under the rules the election was created with | Each election pins its voting mode (`Single`, `Approval`, `Ranked` or `Weighted`) at creation; the mode never changes, and `castVote` / `castApprovalVote` / `castRankedVote` / `castWeightedVote` each reject the other modes (`WrongVotingMode`). |
 
@@ -31,7 +32,7 @@ limitation is a real gap, not a roadmap promise.
    is owner-only, so a compromised operator key could anchor a wrong
    result. The anchor only proves *some* authority published *that*
    hash — what catches a wrong one is the audit, which recomputes the
-   tally from the ballots and fails the other nine checks first.
+   tally from the ballots and fails the other ten checks first.
 2. **The proof verifier is only as good as its key.** `Groth16Verifier`
    checks the real pairing equation, but it is deployed with a
    placeholder trusted-setup key (see `README.md` — the key is
