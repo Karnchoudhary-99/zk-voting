@@ -59,6 +59,10 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///     ghost chain (genesis at creation, one step per ballot with the
 ///     ballot's fourth public input), so no ballot is ever counted
 ///     without being chained — the tamper evidence holds.
+///   - emergency pause: the contract's on-chain pause flag always
+///     matches the ghost flag the handler flips, so the fuzz never
+///     casts a ballot the contract would revert on — and no ballot
+///     is ever counted while paused.
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -353,5 +357,15 @@ contract ZkVotingInvariantsTest is Test {
                 "ballot chain head != ghost chain head"
             );
         }
+    }
+
+    /// @notice The on-chain pause flag always matches the ghost flag.
+    /// @dev The handler flips the flag with `togglePause` and every
+    ///   cast action no-ops while it is set, so the fuzz only ever
+    ///   casts when the contract accepts ballots — a mismatch would
+    ///   mean a ballot was counted during a pause, or the fuzz
+    ///   skipped ballots the contract would have accepted.
+    function invariant_pausedStateMatchesGhost() public view {
+        assertEq(handler.voting().paused(), handler.ghostPaused(), "paused flag != ghost paused flag");
     }
 }
