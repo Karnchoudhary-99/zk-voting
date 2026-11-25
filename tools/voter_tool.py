@@ -27,6 +27,7 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py root --voters tools/fixtures/voter-set.json
     python3 tools/voter_tool.py proof --voters tools/fixtures/voter-set.json --index 0
     python3 tools/voter_tool.py audit --ballots ballots.json --choices 2
+    python3 tools/voter_tool.py irv --ballots ballots.json --choices 3
     python3 tools/voter_tool.py audit-results --results exports/election-1-results.json \\
         --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json --election-id 1
     python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \\
@@ -61,6 +62,9 @@ __all__ = [
     "audit_results",
     "simulate_election",
     "plan_election",
+    "pack_ranking",
+    "unpack_ranking",
+    "compute_irv",
     "compute_receipt",
     "receipt_for_ballot",
 ]
@@ -467,6 +471,97 @@ def pack_ranking(ranking: list[int]) -> int:
     return packed
 
 
+def unpack_ranking(packed: int, choice_count: int) -> list[int]:
+    """Unpack a ranked ballot back into its ranking list.
+
+    The inverse of ``pack_ranking``: 4 bits per rank position, top
+    rank in the lowest nibble. ``BallotCast`` carries the packed
+    value for a ranked ballot, so an auditor collecting ballots from
+    events unpacks them with this before counting. Rejects a value
+    that is not a permutation of ``0 .. choice_count - 1`` — a
+    packed ballot with a repeated, missing or out-of-range choice
+    cannot have come from ``ZkVoting.castRankedVote``.
+    """
+    if not 2 <= choice_count <= 16:
+        raise ValueError("a ranking needs 2-16 choices, got %d" % choice_count)
+    if not isinstance(packed, int) or isinstance(packed, bool) or packed < 0 or packed >> (4 * choice_count) != 0:
+        raise ValueError("packed ranking %r does not fit %d choices" % (packed, choice_count))
+    ranking = [(packed >> (4 * position)) & 0xF for position in range(choice_count)]
+    if sorted(ranking) != list(range(choice_count)):
+        raise ValueError("packed ranking %r is not a permutation of 0..%d" % (packed, choice_count - 1))
+    return ranking
+
+
+def compute_irv(ballots: list[dict], choice_count: int) -> dict:
+    """Instant-runoff winner for a ranked election, off-chain.
+
+    Mirrors ``ZkVoting.irvWinner`` exactly: each round counts every
+    ballot's top surviving choice, a choice with more than half the
+    ballots wins, otherwise the lowest-tally choice is eliminated
+    (ties broken by eliminating the highest-index choice among the
+    tied lowest) and its ballots flow to their next surviving
+    preference. Returns ``{\"winner\", \"rounds\", \"round_counts\"}``
+    where ``round_counts`` is the per-round first-preference count
+    per choice, so an auditor can see the count evolve.
+
+    ``ballots`` is the same shape ``audit_ballots`` reads for ranked
+    mode — ``{\"nullifier\": \"0x...\", \"choice\": [ranking list]}`` —
+    but a ballot's ``choice`` may also be the packed uint256
+    ``BallotCast`` carries, which is unpacked first. An invalid
+    ranking (short, repeated or out-of-range choice) raises
+    ``ValueError`` — it cannot have come from the contract — and an
+    empty ballot list raises too (the contract reverts ``NoBallots``).
+
+    This is the same second opinion as the on-chain view: the
+    finalized winner stays the Borda winner (see ``audit_ballots``),
+    and the two can disagree — Borda rewards broad second-preference
+    support, IRV rewards first-preference majorities.
+    """
+    if choice_count < 2:
+        raise ValueError("an IRV count needs at least 2 choices, got %d" % choice_count)
+    if not ballots:
+        raise ValueError("an IRV count needs at least one ballot")
+    rankings: list[list[int]] = []
+    for ballot in ballots:
+        choice = ballot["choice"]
+        if isinstance(choice, list):
+            if (
+                len(choice) != choice_count
+                or any(not isinstance(c, int) or isinstance(c, bool) for c in choice)
+                or sorted(choice) != list(range(choice_count))
+            ):
+                raise ValueError("ranking %r is not a permutation of 0..%d" % (choice, choice_count - 1))
+            rankings.append(list(choice))
+        elif isinstance(choice, int) and not isinstance(choice, bool):
+            rankings.append(unpack_ranking(choice, choice_count))
+        else:
+            raise ValueError("ranked ballot choice must be a ranking list or a packed int, got %r" % (choice,))
+    total = len(rankings)
+    eliminated = [False] * choice_count
+    remaining = choice_count
+    round_counts: list[list[int]] = []
+    rounds = 0
+    while True:
+        rounds += 1
+        counts = [0] * choice_count
+        for ranking in rankings:
+            for choice in ranking:
+                if not eliminated[choice]:
+                    counts[choice] += 1
+                    break
+        round_counts.append(counts)
+        for choice in range(choice_count):
+            if not eliminated[choice] and counts[choice] * 2 > total:
+                return {"winner": choice, "rounds": rounds, "round_counts": round_counts}
+        lowest = min(counts[c] for c in range(choice_count) if not eliminated[c])
+        victim = max(c for c in range(choice_count) if not eliminated[c] and counts[c] == lowest)
+        eliminated[victim] = True
+        remaining -= 1
+        if remaining == 1:
+            winner = next(c for c in range(choice_count) if not eliminated[c])
+            return {"winner": winner, "rounds": rounds, "round_counts": round_counts}
+
+
 def audit_ballots(ballots: list[dict], choice_count: int, mode: str = "single") -> dict:
     """Recompute an election tally from a ballot list, off-chain.
 
@@ -680,6 +775,10 @@ def simulate_election(
     voter's weight in a ``"weight"`` field — the same shape
     ``ZkVoting.castWeightedVote`` emits in ``WeightedBallotCast``;
     the receipt is computed from the bound (choice, weight) value.
+    In ranked mode the result also carries the instant-runoff winner
+    under ``"irv"`` (see ``compute_irv``) next to the Borda tally, so
+    a simulation where the two methods disagree is visible at a
+    glance.
 
     The point is a dry run before a real election: the authority can
     generate a voter set, hand the root to ``ZkVoting.createElection``,
@@ -750,7 +849,7 @@ def simulate_election(
         "cancelled": False,
     }
     audit = audit_results(results, ballots, voters, election_id, mode=mode)
-    return {
+    simulated = {
         "election_id": election_id,
         "mode": mode,
         "voters": voters,
@@ -764,6 +863,12 @@ def simulate_election(
         "quorum_met": recomputed["total_votes"] >= quorum,
         "audit": audit,
     }
+    if mode == "ranked" and ballots:
+        # The Borda winner is the finalized result; the IRV winner is
+        # the second opinion printed next to it, so a simulation that
+        # splits the two methods is visible at a glance.
+        simulated["irv"] = compute_irv(ballots, choice_count)
+    return simulated
 
 # ---------------------------------------------------------------------------
 # Election planning (operator flow: voter set -> CreateElection script)
@@ -937,6 +1042,10 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
                        help="voting mode: single (default), approval (choice is a bitmask), ranked (choice is a ranking list), or weighted (ballot carries a weight)")
 
+    irv = sub.add_parser("irv", help="instant-runoff winner for a ranked election, recomputed from its ballots")
+    irv.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": [ranking list]}]} (choice may also be the packed uint256 BallotCast carries)")
+    irv.add_argument("--choices", type=int, required=True)
+
     audit_results_p = sub.add_parser(
         "audit-results",
         help="audit an exported election result against its ballots and voter set",
@@ -1033,6 +1142,12 @@ def main(argv: list[str] | None = None) -> int:
             result = audit_ballots(ballot_list, args.choices, mode=args.mode)
             print(json.dumps(result, indent=2))
             return 0 if result["valid"] else 1
+        elif args.command == "irv":
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            result = compute_irv(ballot_list, args.choices)
+            print(json.dumps(result, indent=2))
+            return 0
         elif args.command == "audit-results":
             with open(args.results, encoding="utf-8") as handle:
                 results = json.load(handle)
@@ -1070,7 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
             with open(args.ballots_out, "w", encoding="utf-8") as handle:
                 json.dump({"ballots": result["ballots"]}, handle, indent=2)
                 handle.write("\n")
-            print(json.dumps({
+            summary = {
                 "election_id": result["election_id"],
                 "mode": result["mode"],
                 "voter_root": result["voter_root"],
@@ -1083,7 +1198,12 @@ def main(argv: list[str] | None = None) -> int:
                 "quorum_met": result["quorum_met"],
                 "audit_valid": result["audit"]["valid"],
                 "audit_checks": result["audit"]["checks"],
-            }, indent=2))
+            }
+            if "irv" in result:
+                summary["irv_winner"] = result["irv"]["winner"]
+                summary["irv_rounds"] = result["irv"]["rounds"]
+                summary["irv_round_counts"] = result["irv"]["round_counts"]
+            print(json.dumps(summary, indent=2))
             return 0 if result["audit"]["valid"] else 1
         elif args.command == "plan-election":
             voters = load_voter_set(args.voters)
