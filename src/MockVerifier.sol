@@ -17,6 +17,7 @@ import {Ownable} from "./Ownable.sol";
 contract MockVerifier is IVerifier, Ownable {
     bool public accept = true;
 
+    bytes32 public lastVoterRoot;
     bytes32 public lastNullifier;
     uint256 public lastElectionId;
     uint256 public lastChoice;
@@ -36,6 +37,7 @@ contract MockVerifier is IVerifier, Ownable {
     {
         // Public inputs are [voterRoot, nullifier, electionId, choice].
         require(input.length == 4, "MockVerifier: expected 4 public inputs");
+        lastVoterRoot = bytes32(input[0]);
         lastNullifier = bytes32(input[1]);
         lastElectionId = input[2];
         lastChoice = input[3];
