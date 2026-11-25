@@ -56,6 +56,11 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      hash is checked against the hash recomputed from the chain's
 ///      own reads — the same check the off-chain auditor runs
 ///      against the export.
+///   13. ballot chain: a seventh election runs two ballots, and the
+///      chain head is checked against a recomputation from the
+///      pure helpers — genesis, then one step per ballot — the same
+///      check the off-chain auditor runs against the export's
+///      `ballot_chain_head` field.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -66,6 +71,7 @@ contract Demo is Script {
     uint256 internal constant WEIGHTED_ELECTION_ID = 4;
     uint256 internal constant ROOT_FIX_ELECTION_ID = 5;
     uint256 internal constant IRV_ELECTION_ID = 6;
+    uint256 internal constant BALLOT_CHAIN_ELECTION_ID = 7;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -179,6 +185,10 @@ contract Demo is Script {
         // result on-chain and check the anchor against a recomputation
         // from the chain's own reads.
         _attestationDemo(voting);
+
+        // Ballot chain: two ballots extend the chain, and the head is
+        // checked against a recomputation from the pure helpers.
+        _ballotChainDemo(voting, nullifiers, voterRoot);
 
         vm.stopBroadcast();
     }
@@ -466,6 +476,59 @@ contract Demo is Script {
         console.log("attestation hash:");
         console.logBytes32(voting.attestationOf(ELECTION_ID));
         require(voting.attestationOf(ELECTION_ID) == expected, "demo: attestation != recomputed hash");
+    }
+
+    /// @notice Ballot-chain half of the demo, split out like the
+    ///   other steps: a seventh election runs two ballots (voter 1
+    ///   for Red, voter 2 for Blue), and the chain head is checked
+    ///   against a recomputation from the pure helpers — genesis,
+    ///   then one step per ballot in cast order — the same check the
+    ///   off-chain auditor runs against the export. The head is
+    ///   printed so it can be compared with what
+    ///   `voter_tool.py ballot-chain` computes from the ballot list.
+    function _ballotChainDemo(ZkVoting voting, NullifierRegistry nullifiers, bytes32 voterRoot) internal {
+        string[] memory chainChoices = new string[](2);
+        chainChoices[0] = "Red Rover";
+        chainChoices[1] = "Blue Rover";
+        uint256 chainId = voting.createElection(
+            "Best Mars Rover - ballot chain",
+            chainChoices,
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 hours
+        );
+        console.log("ballot chain election: ", chainId);
+        require(chainId == BALLOT_CHAIN_ELECTION_ID, "demo: ballot chain election id drifted");
+        require(
+            voting.ballotChainHeadOf(BALLOT_CHAIN_ELECTION_ID)
+                == voting.computeBallotChainGenesis(BALLOT_CHAIN_ELECTION_ID),
+            "demo: chain head is not the genesis before any ballot"
+        );
+
+        bytes32 chainNullifier1 = Identity.computeNullifier(0xB001, BALLOT_CHAIN_ELECTION_ID);
+        voting.castVote(BALLOT_CHAIN_ELECTION_ID, chainNullifier1, 0, proofA, proofB, proofC);
+        bytes32 chainNullifier2 = Identity.computeNullifier(0xB002, BALLOT_CHAIN_ELECTION_ID);
+        voting.castVote(BALLOT_CHAIN_ELECTION_ID, chainNullifier2, 1, proofA, proofB, proofC);
+        console.log("ballot chain ballots:  ", nullifiers.spentCount(BALLOT_CHAIN_ELECTION_ID));
+
+        bytes32 expected = voting.computeBallotChainGenesis(BALLOT_CHAIN_ELECTION_ID);
+        expected = voting.computeBallotChainStep(expected, chainNullifier1, 0);
+        expected = voting.computeBallotChainStep(expected, chainNullifier2, 1);
+        console.log("ballot chain head:");
+        console.logBytes32(voting.ballotChainHeadOf(BALLOT_CHAIN_ELECTION_ID));
+        require(voting.ballotChainHeadOf(BALLOT_CHAIN_ELECTION_ID) == expected, "demo: chain head != recomputation");
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(BALLOT_CHAIN_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) =
+            voting.results(BALLOT_CHAIN_ELECTION_ID);
+        console.log("ballot chain tally Red:", tallies[0]);
+        console.log("ballot chain tally Blue:", tallies[1]);
+        console.log("ballot chain total:    ", total);
+        console.log("ballot chain winner:   ", winner);
+        console.log("ballot chain finalized:", finalized);
     }
 
     /// @notice The attestation hash recomputed from on-chain reads.
