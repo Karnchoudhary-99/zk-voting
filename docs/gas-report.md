@@ -68,7 +68,7 @@ included), so treat them as upper bounds on the call itself:
 
 ## Invariant fuzz cost
 
-`ZkVotingInvariantsTest`: 17 invariants, 256 runs x depth 100
+`ZkVotingInvariantsTest`: 18 invariants, 256 runs x depth 100
 (25,600 handler calls per invariant, 0 reverts). Full suite runs in
 ~80s locally; the invariant suite dominates that time, as expected
 for stateful fuzzing.

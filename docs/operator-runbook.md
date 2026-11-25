@@ -184,6 +184,19 @@ the weighted ballots from `WeightedBallotCast` for the audit.
   `cancelElection(electionId)` stops the election. It is one-way —
   no further ballots, no finalize. Announce the cancellation and
   start over at step 3 with a new election id.
+- **Emergency pause** (verifier bug, bad circuit deployment, or a
+  compromised operator key discovered mid-vote): `pause()` halts
+  ballot casting across *every* election at once — all four cast
+  functions revert while paused, and no ballot is accepted anywhere.
+  Nothing already cast is touched, and finalize, cancel, extend and
+  attest keep working while paused, so triage the problem first
+  (swap the default verifier with `setVerifier`, cancel the broken
+  election, or fix the deployment), then extend any voting window
+  the pause cut short — windows keep running down in real time
+  while paused — and only then `unpause()` to resume voting. A
+  ballot attempted during the pause spends no nullifier, so the
+  voter can still cast it after the resume. Read the flag with
+  `paused()` before announcing that voting is open again.
 - **Nothing else to do.** The authority cannot see who voted, change
   a tally, or end voting early — `finalize` only works after
   `votingEnd`.
@@ -260,6 +273,7 @@ over bare commitments fails the audit, exactly as it should.
 | Situation | Response |
 | --- | --- |
 | Wrong root / choices / window, voting not started | `cancelElection`, create a new election (new id). |
+| Verifier bug / bad circuit / compromised key found mid-vote | `pause()` to halt all ballots at once, triage (swap the default verifier, cancel the broken election, or fix the deployment), extend any window the pause cut short, then `unpause()`. Ballots attempted during the pause spent no nullifier. |
 | Wrong root discovered mid-vote | `cancelElection` — ballots already cast stay in the tally for the record, but the election has no winner. |
 | Turnout too low | `extendVotingWindow` to a later end. |
 | Turnout below quorum at finalize | `finalize` reverts (`QuorumNotMet`): `extendVotingWindow` to collect more ballots, then finalize; or `cancelElection` if the bar cannot be met. |
