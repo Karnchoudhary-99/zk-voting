@@ -128,4 +128,82 @@ contract EmergencyPauseTest is Test {
         emit ZkVoting.VotingResumed();
         voting.unpause();
     }
+
+    function test_pauseBlocksApprovalRankedAndWeightedBallots() public {
+        uint256 approvalId = voting.createApprovalElection(
+            "Best Mars Rover - approval",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
+        );
+        uint256 rankedId = voting.createRankedElection(
+            "Best Mars Rover - ranked",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
+        );
+        uint256 weightedId = voting.createWeightedElection(
+            "Best Mars Rover - weighted",
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
+        );
+
+        voting.pause();
+        vm.expectRevert(ZkVoting.VotingIsPaused.selector);
+        voting.castApprovalVote(approvalId, Identity.computeNullifier(0xB001, approvalId), 1, proofA, proofB, proofC);
+        vm.expectRevert(ZkVoting.VotingIsPaused.selector);
+        uint256[] memory ranking = new uint256[](2);
+        ranking[0] = 0;
+        ranking[1] = 1;
+        voting.castRankedVote(rankedId, Identity.computeNullifier(0xB001, rankedId), ranking, proofA, proofB, proofC);
+        vm.expectRevert(ZkVoting.VotingIsPaused.selector);
+        voting.castWeightedVote(weightedId, Identity.computeNullifier(0xB001, weightedId), 0, 1, proofA, proofB, proofC);
+
+        // No ballot in any mode spent a nullifier while paused.
+        assertEq(nullifiers.spentCount(approvalId), 0);
+        assertEq(nullifiers.spentCount(rankedId), 0);
+        assertEq(nullifiers.spentCount(weightedId), 0);
+
+        voting.unpause();
+        voting.castApprovalVote(approvalId, Identity.computeNullifier(0xB001, approvalId), 1, proofA, proofB, proofC);
+        voting.castRankedVote(rankedId, Identity.computeNullifier(0xB001, rankedId), ranking, proofA, proofB, proofC);
+        voting.castWeightedVote(weightedId, Identity.computeNullifier(0xB001, weightedId), 0, 1, proofA, proofB, proofC);
+        assertEq(nullifiers.spentCount(approvalId), 1);
+        assertEq(nullifiers.spentCount(rankedId), 1);
+        assertEq(nullifiers.spentCount(weightedId), 1);
+    }
+
+    function test_adminOpsStillWorkWhilePaused() public {
+        uint256 id = _createElection();
+        voting.pause();
+        // The pause freezes new ballots, not the lifecycle: extend,
+        // cancel and finalize keep working.
+        voting.extendVotingWindow(id, block.timestamp + 2 days);
+        (,,,,, uint256 end,,,,) = voting.getElection(id);
+        assertEq(end, block.timestamp + 2 days);
+        uint256 otherId = _createElection();
+        voting.cancelElection(otherId);
+        (,,,,,,, bool cancelled,,) = voting.getElection(otherId);
+        assertTrue(cancelled);
+        // A cancelled election reports the cancel, not the pause.
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionIsCancelled.selector, otherId));
+        _castSingle(otherId, Identity.computeNullifier(0xB001, otherId), 0);
+
+        vm.warp(block.timestamp + 2 days + 1);
+        voting.finalize(id);
+        (,,, bool finalized) = voting.results(id);
+        assertTrue(finalized);
+        voting.unpause();
+        assertFalse(voting.paused());
+    }
 }
