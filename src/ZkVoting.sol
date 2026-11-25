@@ -110,6 +110,25 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   attestation is one-shot (a second call reverts) because the
 ///   finalized state it hashes can never change, so there is nothing
 ///   legitimate to re-attest.
+///
+///   Every ballot also extends a tamper-evident ballot chain: each
+///   election holds a running hash head, seeded at creation from the
+///   election id alone (`computeBallotChainGenesis`) and stepped on
+///   every cast ballot with `keccak256(prevHead, nullifier, voteData)`,
+///   where `voteData` is the ballot's fourth public input (the choice,
+///   the approval bitmask, the packed ranking, or the bound
+///   choice-weight value). The head therefore commits to the exact
+///   ballots cast, in the exact order they were cast: a dropped,
+///   inserted, reordered or altered ballot recomputes to a different
+///   head. The chain is independent of the voter root on purpose — a
+///   pre-open root fix (`setElectionVoterRoot`) changes no ballot and
+///   must not invalidate the chain. Anyone holding the ballot list
+///   (from `BallotCast` events) can recompute the head off-chain
+///   (`tools/voter_tool.py: compute_ballot_chain`) and check it
+///   against `ballotChainHeadOf` — the export carries the head so the
+///   auditor's eleventh check does exactly that. The chain does not
+///   hide anything: nullifiers and vote contents are already public
+///   in the ballot events, so it adds tamper evidence, not privacy.
 contract ZkVoting is Ownable {
     /// @notice Minimum number of choices in an election.
     uint256 public constant MIN_CHOICES = 2;
@@ -158,6 +177,7 @@ contract ZkVoting is Ownable {
         bool cancelled;
         uint256[] tallies;
         uint256 totalVotes;
+        bytes32 ballotChainHead;
     }
 
     IVerifier public verifier;
@@ -192,6 +212,7 @@ contract ZkVoting is Ownable {
         uint256 votingEnd
     );
     event BallotCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 choice);
+    event BallotChained(uint256 indexed electionId, uint256 indexed ballotIndex, bytes32 indexed newHead);
     event WeightedBallotCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 choice, uint256 weight);
     event ElectionFinalized(uint256 indexed electionId, uint256 winningChoice, uint256 winningVotes);
     event ElectionCancelled(uint256 indexed electionId);
@@ -349,6 +370,7 @@ contract ZkVoting is Ownable {
         election.votingStart = votingStart;
         election.votingEnd = votingEnd;
         election.tallies = new uint256[](choices.length);
+        election.ballotChainHead = computeBallotChainGenesis(electionId);
         emit ElectionCreated(electionId, title, voterRoot, mode, votingStart, votingEnd);
     }
 
@@ -381,6 +403,7 @@ contract ZkVoting is Ownable {
         if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
 
         nullifierRegistry.spendNullifier(electionId, nullifier);
+        _chainBallot(election, electionId, nullifier, choice);
         unchecked {
             ++election.tallies[choice];
             ++election.totalVotes;
@@ -423,6 +446,7 @@ contract ZkVoting is Ownable {
         if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
 
         nullifierRegistry.spendNullifier(electionId, nullifier);
+        _chainBallot(election, electionId, nullifier, approvals);
         uint256 remaining = approvals;
         for (uint256 i = 0; i < election.choices.length; ++i) {
             if (remaining & 1 == 1) {
@@ -478,6 +502,7 @@ contract ZkVoting is Ownable {
         if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
 
         nullifierRegistry.spendNullifier(electionId, nullifier);
+        _chainBallot(election, electionId, nullifier, packed);
         _rankedBallots[electionId].push(packed);
         uint256 n = election.choices.length;
         for (uint256 i = 0; i < n; ++i) {
@@ -531,6 +556,7 @@ contract ZkVoting is Ownable {
         if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
 
         nullifierRegistry.spendNullifier(electionId, nullifier);
+        _chainBallot(election, electionId, nullifier, input[3]);
         unchecked {
             election.tallies[choice] += weight;
             ++election.totalVotes;
@@ -643,6 +669,55 @@ contract ZkVoting is Ownable {
     function attestationOf(uint256 electionId) external view returns (bytes32) {
         if (_elections[electionId].votingEnd == 0) revert ElectionNotFound(electionId);
         return _attestations[electionId];
+    }
+
+    /// @notice The genesis head of an election's ballot chain.
+    /// @dev `keccak256(abi.encode("ZkVoting.ballotChain",
+    ///   electionId))` — domain-separated and unique per election,
+    ///   and deliberately independent of the voter root, so a
+    ///   pre-open root fix changes no ballot and leaves the chain
+    ///   intact. The off-chain tool mirrors this exactly (see
+    ///   `tools/voter_tool.py: compute_ballot_chain_genesis`).
+    function computeBallotChainGenesis(uint256 electionId) public pure returns (bytes32) {
+        return keccak256(abi.encode("ZkVoting.ballotChain", electionId));
+    }
+
+    /// @notice One step of an election's ballot chain.
+    /// @dev `keccak256(abi.encodePacked(prevHead, nullifier,
+    ///   voteData))` — all three inputs are fixed 32-byte values, so
+    ///   the packed encoding is unambiguous. `voteData` is the
+    ///   ballot's fourth public input (choice, approval bitmask,
+    ///   packed ranking, or bound choice-weight value), so the step
+    ///   commits to exactly what the proof bound the ballot to. The
+    ///   off-chain tool mirrors this exactly (see
+    ///   `tools/voter_tool.py: compute_ballot_chain_step`).
+    function computeBallotChainStep(bytes32 prevHead, bytes32 nullifier, uint256 voteData)
+        public
+        pure
+        returns (bytes32)
+    {
+        return keccak256(abi.encodePacked(prevHead, nullifier, voteData));
+    }
+
+    /// @notice Extend one election's ballot chain with a cast ballot.
+    /// @dev The ballot's index is `totalVotes` before the increment —
+    ///   the 0-based position of the ballot in cast order — so the
+    ///   emitted `BallotChained` event orders the chain for an
+    ///   auditor replaying it from events alone.
+    function _chainBallot(Election storage election, uint256 electionId, bytes32 nullifier, uint256 voteData) internal {
+        bytes32 newHead = computeBallotChainStep(election.ballotChainHead, nullifier, voteData);
+        election.ballotChainHead = newHead;
+        emit BallotChained(electionId, election.totalVotes, newHead);
+    }
+
+    /// @notice The head of one election's ballot chain — the genesis
+    ///   hash when no ballot has been cast yet.
+    /// @dev The head is not part of `getElection`'s tuple — read it
+    ///   here. (Eleven return values overflow the EVM stack, so the
+    ///   head gets its own getter, like the pinned verifier.)
+    function ballotChainHeadOf(uint256 electionId) external view returns (bytes32) {
+        if (_elections[electionId].votingEnd == 0) revert ElectionNotFound(electionId);
+        return _elections[electionId].ballotChainHead;
     }
 
     /// @notice Cancel an election before it finalizes.
