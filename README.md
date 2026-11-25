@@ -27,6 +27,7 @@ a counter.
 - [x] Instant-runoff tally (stored ranked ballots, `irvWinner` view, fuzz + tooling)
 - [x] Weighted voting (weight per voter, weighted tallies, fuzz + tooling)
 - [x] Pre-open voter-root fix (setElectionVoterRoot, operator script, fuzz + demo)
+- [x] Emergency pause (pause/unpause halts ballot casting contract-wide; lifecycle ops keep working)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -123,7 +124,16 @@ ghost pin.
   while turnout is short, so the authority extends the window to
   collect more ballots — or cancels. The quorum is frozen once
   voting opens, like the pinned verifier; read it with `quorumOf`
-  and `quorumMet`. An election may also be an approval election
+  and `quorumMet`. The authority can also halt ballot casting
+  across every election at once (`pause`, owner-only): all four cast
+  functions revert (`VotingIsPaused`) while paused, and no ballot is
+  accepted anywhere — the emergency brake for a verifier bug, a bad
+  circuit deployment, or a compromised operator key discovered
+  mid-election. Nothing already cast is touched, and finalize,
+  cancel, extend and attest keep working while paused; `unpause`
+  resumes voting where it left off (windows keep running down in
+  real time, so extend any window the pause cut short). Read the
+  flag with `paused`. An election may also be an approval election
   (see below): each ballot approves a subset of the choices, and the
   winner is the choice with the most approvals. See `docs/operator-runbook.md` for the end-to-end authority flow
   and `docs/threat-model.md` for what the system does and does not
