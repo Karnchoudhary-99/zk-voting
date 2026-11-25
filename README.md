@@ -22,6 +22,7 @@ a counter.
 - [x] Quorum / minimum turnout (setQuorum, finalize gate, simulate --quorum)
 - [x] Approval voting (bitmask ballots, per-election mode, fuzz + tooling)
 - [x] Ranked-choice voting (Borda count, per-election mode, fuzz + tooling)
+- [x] Instant-runoff tally (stored ranked ballots, `irvWinner` view, fuzz + tooling)
 - [x] Weighted voting (weight per voter, weighted tallies, fuzz + tooling)
 - [x] Pre-open voter-root fix (setElectionVoterRoot, operator script, fuzz + demo)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) — public flip waits for the pace window (~2026-11-28)
@@ -192,6 +193,38 @@ ballot is computed from the packed ranking — `check-receipt` takes
 `--mode ranked` for that). The demo runs a ranked election after
 the approval one: Blue wins with 4 Borda points from 3 ballots.
 
+## Instant runoff (ranked elections)
+
+Borda rewards broad second-preference support; instant runoff
+rewards first-preference majorities — and the two can disagree on
+the same ballots. Every ranked ballot's packed ranking is stored
+on-chain (`rankedBallotAt`, `rankedBallotCount` — the count always
+equals `totalVotes`, so an auditor can check nothing was dropped),
+and `irvWinner` recomputes the runoff from those ballots: each
+round counts every ballot's top surviving choice, a choice with
+more than half the ballots wins, otherwise the lowest-tally choice
+is eliminated and its ballots flow to their next surviving
+preference. Ties for lowest are broken by eliminating the
+highest-index choice among the tied lowest, so the result is
+deterministic. It returns the winner and the number of counting
+rounds run, and reverts on an election with no ballots yet
+(`NoBallots`) or a non-ranked election (`WrongVotingMode`).
+
+The finalized winner (`results`, and the one `finalize` emits)
+stays the Borda winner — IRV is a read-only second opinion, not a
+second finalization path, so it can never split an election into
+two winners. The demo shows the disagreement plainly: five ballots
+(Red > Blue > Green ×2, Blue > Green > Red ×2, Green > Red > Blue
+×1) give Borda to Blue with 6 points, while IRV eliminates Green
+in round 1 and Red wins 3–2 in round 2. The voter tool mirrors the
+count (`irv` command over a ballots file, and `simulate-election
+--mode ranked` prints the IRV winner next to the Borda one), and
+the fuzz suite's 15th invariant pins the IRV winner to a real
+choice on every ranked election with ballots. Gas note: `irvWinner`
+is a view over every stored ballot, so it is for operators and
+auditors calling off-chain — replaying a very large ranked
+election inside a transaction would be expensive.
+
 ## Weighted voting
 
 A weighted election (`createWeightedElection`, same arguments as
@@ -309,7 +342,7 @@ commitment voted.
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 14 invariants, 256 runs x depth 100,
+  elections, ballots): 15 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -396,12 +429,12 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-173 Foundry tests green: identity scheme (11), voter registry (13),
+183 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (48),
-approval voting (15), ranked voting (16), weighted voting (18),
+approval voting (15), ranked voting (16), instant runoff (9), weighted voting (18),
 voter-root fix (8), off-chain tooling cross-check (5),
-system invariants (14, stateful fuzz:
-256 runs x depth 100); plus 56 pytest tests for the Python tooling.
+system invariants (15, stateful fuzz:
+256 runs x depth 100); plus 65 pytest tests for the Python tooling.
 
 ## License
 

@@ -94,7 +94,11 @@ instead. The mode is fixed at creation and never changes:
 `castApprovalVote` reject them, so a ballot can never be counted
 under the wrong rules. In a ranked election the winner is the choice
 with the highest Borda score (ties to the earliest-listed choice),
-and the quorum counts ballots, not points.
+and the quorum counts ballots, not points. The instant-runoff winner
+is a separate read-only view (`irvWinner`) recomputed from the
+stored ranked ballots — it can disagree with the Borda winner, and
+when it does the Borda winner is still the finalized result; never
+announce the IRV winner as the election result.
 
 For a weighted election — where each voter counts at their weight
 (a token balance, a stake, a share count) — call

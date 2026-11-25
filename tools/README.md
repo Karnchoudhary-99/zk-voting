@@ -61,10 +61,16 @@ python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode 
 #    are Borda scores, and `total_votes` counts ballots, not points.
 #    A ranked ballot's receipt uses the packed ranking — get it with
 #    `pack-ranking --ranking 2,0,1` (prints 258) — and `check-receipt`
-#    takes --mode ranked.
+#    takes --mode ranked. The instant-runoff winner is the second
+#    opinion on the same ballots: `irv --ballots sim-ballots.json
+#    --choices 3` prints the winner, the rounds run, and the
+#    per-round first-preference counts (a ballot's `choice` may also
+#    be the packed uint256 `BallotCast` carries). `simulate-election
+#    --mode ranked` prints the IRV winner next to the Borda one.
 python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \
   --turnout 0.8 --mode ranked --voters-out sim-voters.json --ballots-out sim-ballots.json
 python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode ranked
+python3 tools/voter_tool.py irv --ballots sim-ballots.json --choices 3
 
 # 10. For a weighted election, generate the voter set with weights
 #     first (--random-weights draws seeded weights 1-5, or pass
@@ -96,8 +102,9 @@ python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode 
 | `audit-results --results FILE --ballots FILE --voters FILE --election-id N [--mode MODE]` | Audit an exported on-chain result against its ballots and voter set (9 checks: tallies, total, winner, finalized, duplicates, choice range, voter root, ballots from registered voters, quorum); exits 1 on any failure. |
 | `receipt --nullifier-secret X --election-id N --choice C` | Your ballot receipt: `keccak256(abi.encode(nullifier, choice, electionId))`. For an approval ballot, `--choice` is the bitmask; for a ranked ballot, the packed ranking (see `pack-ranking`); for a weighted ballot, the bound (choice, weight) value — use `check-receipt --mode weighted` instead of computing it by hand. |
 | `pack-ranking --ranking R1,R2,...` | Pack a ranking (most preferred first) into the uint256 a ranked ballot carries in its proof and `BallotCast` event, e.g. `2,0,1` → `258`. |
+| `irv --ballots FILE --choices N` | Instant-runoff winner for a ranked election, recomputed from its ballots (ranking lists, or the packed uint256 `BallotCast` carries); prints the winner, the rounds run, and the per-round first-preference counts. The Borda winner stays the finalized result — IRV is the second opinion. |
 | `check-receipt --receipt R --ballots FILE --election-id N [--mode MODE]` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. Pass `--mode ranked` for a ranked ballot list (receipts there use the packed ranking) or `--mode weighted` for a weighted one (receipts there use the bound (choice, weight) value). |
-| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] [--mode MODE] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the audit verdict (9 checks when `--quorum` is set); exits 1 if the audit fails. In approval mode (`--mode approval`) each ballot approves a random non-empty subset of the choices, carried as a bitmask. In ranked mode (`--mode ranked`) each ballot ranks every choice in a random order, carried as a ranking list. In weighted mode (`--mode weighted`) each voter gets a seeded weight 1-5, the root is built over the weighted leaves, and each ballot carries its voter's weight. |
+| `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] [--mode MODE] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally and the audit verdict (9 checks when `--quorum` is set); exits 1 if the audit fails. In approval mode (`--mode approval`) each ballot approves a random non-empty subset of the choices, carried as a bitmask. In ranked mode (`--mode ranked`) each ballot ranks every choice in a random order, carried as a ranking list, and the summary also prints the instant-runoff winner next to the Borda one. In weighted mode (`--mode weighted`) each voter gets a seeded weight 1-5, the root is built over the weighted leaves, and each ballot carries its voter's weight. |
 
 ## Voter-set file format
 

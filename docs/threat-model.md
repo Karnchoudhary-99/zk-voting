@@ -105,7 +105,14 @@ limitation is a real gap, not a roadmap promise.
   `totalVotes * (choices - 1)`. A ranked ballot's packed ranking is
   only 4 bits per rank position, so the proof's fourth public input
   cannot carry more than the 16-choice cap — the same cap
-  `createElection` already enforces.
+  `createElection` already enforces. The instant-runoff view reads
+  the stored ballots, so a ranked ballot's ranking is on-chain in
+  the clear (it was already public in the `BallotCast` event) —
+  `irvWinner` adds no new privacy leak, but it is a view over every
+  stored ballot, so replaying a very large ranked election
+  on-chain would be expensive; call it off-chain. The fuzz pins
+  the IRV winner to a real choice on every ranked election with
+  ballots (`invariant_irvWinnerIsValidChoice`).
 - Weighted ballots: a zero weight → reverts (`ZeroWeight`); a weight
   the voter was not registered with cannot verify in a real circuit,
   because the proof binds (choice, weight) and the root binds
