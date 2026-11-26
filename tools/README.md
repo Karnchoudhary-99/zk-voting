@@ -51,6 +51,24 @@ python3 tools/voter_tool.py audit-results \
 #    script/AttestResults.s.sol --broadcast
 python3 tools/voter_tool.py attestation-hash --results exports/election-1-results.json
 
+# 6c. Bundle the election into one self-contained archive for the
+#    record: the export, the ballots and the voter commitments only
+#    (voter secrets and nullifier secrets are never copied in, so
+#    the file is safe to publish). Anyone holding it re-verifies the
+#    result from public data alone — manifest, tallies, voter root,
+#    attestation, ballot chain, quorum, registered voters — with
+#    `verify-archive` (exit 1 when any check fails). One check it
+#    cannot do: whether every ballot came from a registered voter,
+#    which needs the nullifier secrets — that stays with
+#    `audit-results` and the authority's private voter set.
+python3 tools/voter_tool.py archive \
+  --results exports/election-1-results.json \
+  --ballots exports/election-1-ballots.json --voters voters.json \
+  --election-id 1 --out election-1-archive.json
+python3 tools/voter_tool.py verify-archive --archive election-1-archive.json
+# -> valid: true, with the 13 per-check verdicts. A committed
+#    example lives in tools/fixtures/election-archive.example.json.
+
 # 7. Dry-run a whole election off-chain first (no chain needed):
 #    10 voters, 3 choices, 80% turnout, reproducible with --seed 7.
 #    Writes the voter set and the ballots, prints the tally and the

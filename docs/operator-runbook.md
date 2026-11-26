@@ -348,6 +348,24 @@ python3 tools/voter_tool.py top-winners \
 #    `results` about who is ahead.
 ```
 
+Archive the election for the record — one file an auditor can take
+away and verify without the repo, the voter file or a node:
+
+```sh
+python3 tools/voter_tool.py archive \
+  --results exports/election-<id>-results.json \
+  --ballots exports/election-<id>-ballots.json --voters <voter-set.json> \
+  --election-id <id> --out election-<id>-archive.json
+python3 tools/voter_tool.py verify-archive --archive election-<id>-archive.json
+# -> valid: true, with the per-check verdicts (manifest, tallies,
+#    total, winner, finalization, duplicates, choice range, voter
+#    root, attestation, ballot chain, quorum, registered voters).
+#    The archive holds commitments only — no voter secrets — so it is
+#    safe to publish. It cannot re-check that every ballot came from
+#    a registered voter (that needs the nullifier secrets); run the
+#    full `audit-results` with the private voter set for that check.
+```
+
 ## 7. Re-run an election (clone)
 
 A finished or cancelled election can be re-run without retyping

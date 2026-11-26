@@ -21,6 +21,7 @@ from voter_tool import (  # noqa: E402
     SCALAR_FIELD,
     audit_ballots,
     audit_results,
+    build_archive,
     ballot_vote_data,
     bind_choice_weight,
     bind_choice_delegate,
@@ -46,6 +47,7 @@ from voter_tool import (  # noqa: E402
     simulate_election,
     top_winners,
     unpack_ranking,
+    verify_archive,
     verify_proof,
     voter_commitments,
     voter_weighted_leaves,
@@ -1658,3 +1660,220 @@ def test_cli_simulate_ranked_prints_irv_winner(tmp_path):
     assert summary["irv_winner"] in (0, 1, 2)
     assert summary["irv_rounds"] >= 1
     assert len(summary["irv_round_counts"]) == summary["irv_rounds"]
+
+
+# --- Election archives -----------------------------------------------------
+
+def _archive_fixture(election_id=1):
+    """A valid archive: the _audit_fixture triple plus the export fields
+    ExportResults.s.sol writes (mode, quorum, registered voters,
+    attestation, ballot-chain head)."""
+    results, ballots, voters = _audit_fixture(election_id)
+    root = bytes.fromhex(results["voter_root"][2:])
+    results["mode"] = 0
+    results["quorum"] = 2
+    results["registered_voters"] = len(voters)
+    results["attestation"] = "0x" + compute_attestation_hash(
+        election_id, "single", root, results["tallies"],
+        results["total_votes"], results["winning_choice"], results["quorum"],
+    ).hex()
+    results["ballot_chain_head"] = "0x" + compute_ballot_chain(ballots, election_id, "single").hex()
+    return build_archive(results, ballots, voters, election_id)
+
+
+def test_build_archive_round_trips_and_verifies():
+    archive = _archive_fixture()
+    assert archive["format"] == "zk-voting-archive/1"
+    assert archive["manifest"].startswith("0x") and len(archive["manifest"]) == 66
+    assert len(archive["commitments"]) == 5
+    assert "weights" not in archive
+    report = verify_archive(archive)
+    assert report["valid"] is True
+    assert all(report["checks"].values())
+    assert report["checks"]["attestation_matches"] is True
+    assert report["checks"]["ballot_chain_matches"] is True
+    assert report["recomputed"]["tallies"] == [2, 1]
+
+
+def test_build_archive_carries_no_secrets():
+    _, _, voters = _audit_fixture()
+    archive = _archive_fixture()
+    dumped = json.dumps(archive)
+    for voter in voters:
+        assert voter["secret"] not in dumped
+        assert voter["nullifier_secret"] not in dumped
+    assert archive["commitments"] == [v["commitment"] for v in voters]
+
+
+def test_build_archive_weighted_mode_carries_weights():
+    simulated = simulate_election(6, 3, seed=5, election_id=3, mode="weighted")
+    voters = simulated["voters"]
+    root = bytes.fromhex(simulated["voter_root"][2:])
+    results = {
+        "election_id": 3,
+        "title": "Weighted council",
+        "choices": ["A", "B", "C"],
+        "voter_root": simulated["voter_root"],
+        "tallies": simulated["tallies"],
+        "total_votes": simulated["total_votes"],
+        "winning_choice": simulated["winning_choice"],
+        "quorum": 0,
+        "registered_voters": len(voters),
+        "finalized": True,
+        "cancelled": False,
+        "mode": 3,
+        "attestation": "0x" + compute_attestation_hash(
+            3, "weighted", root, simulated["tallies"],
+            simulated["total_votes"], simulated["winning_choice"], 0,
+        ).hex(),
+        "ballot_chain_head": simulated["ballot_chain_head"],
+    }
+    archive = build_archive(results, simulated["ballots"], voters, 3, mode="weighted")
+    assert archive["weights"] == [v["weight"] for v in voters]
+    report = verify_archive(archive)
+    assert report["valid"] is True
+    assert report["checks"]["voter_root_matches"] is True
+
+
+def test_verify_archive_rejects_tampered_tally():
+    archive = _archive_fixture()
+    archive["election"]["tallies"] = [1, 2]
+    archive["election"]["winning_choice"] = 1
+    report = verify_archive(archive)
+    assert report["valid"] is False
+    assert report["checks"]["tallies_match"] is False
+    assert report["checks"]["winner_matches"] is False
+    assert report["checks"]["manifest_matches"] is False
+
+
+def test_verify_archive_rejects_tampered_ballot():
+    archive = _archive_fixture()
+    archive["ballots"][0]["choice"] = 1
+    report = verify_archive(archive)
+    assert report["valid"] is False
+    assert report["checks"]["tallies_match"] is False
+    assert report["checks"]["ballot_chain_matches"] is False
+    assert report["checks"]["manifest_matches"] is False
+
+
+def test_verify_archive_rejects_dropped_ballot():
+    archive = _archive_fixture()
+    archive["ballots"].pop()
+    report = verify_archive(archive)
+    assert report["valid"] is False
+    assert report["checks"]["total_matches"] is False
+    assert report["checks"]["ballot_chain_matches"] is False
+
+
+def test_verify_archive_rejects_tampered_attestation():
+    archive = _archive_fixture()
+    archive["election"]["attestation"] = "0x" + "ab" * 32
+    report = verify_archive(archive)
+    assert report["valid"] is False
+    assert report["checks"]["attestation_matches"] is False
+    assert report["checks"]["manifest_matches"] is False
+
+
+def test_verify_archive_rejects_tampered_commitment():
+    archive = _archive_fixture()
+    archive["commitments"][0] = "0x" + "cd" * 32
+    report = verify_archive(archive)
+    assert report["valid"] is False
+    assert report["checks"]["voter_root_matches"] is False
+    assert report["checks"]["manifest_matches"] is False
+
+
+def test_verify_archive_rejects_tampered_manifest():
+    archive = _archive_fixture()
+    archive["manifest"] = "0x" + "ef" * 32
+    report = verify_archive(archive)
+    assert report["valid"] is False
+    assert report["checks"]["manifest_matches"] is False
+    # Nothing else changed, so every other check still passes.
+    assert report["checks"]["tallies_match"] is True
+    assert report["checks"]["voter_root_matches"] is True
+
+
+def test_verify_archive_skips_attestation_when_absent():
+    results, ballots, voters = _audit_fixture()
+    archive = build_archive(results, ballots, voters, 1)
+    report = verify_archive(archive)
+    assert report["valid"] is True
+    assert "attestation_matches" not in report["checks"]
+    assert "ballot_chain_matches" not in report["checks"]
+
+
+def test_verify_archive_rejects_bad_format():
+    archive = _archive_fixture()
+    archive["format"] = "zk-voting-archive/99"
+    report = verify_archive(archive)
+    assert report["valid"] is False
+    assert report["checks"]["format_matches"] is False
+
+
+def test_build_archive_rejects_voter_without_commitment():
+    results, ballots, voters = _audit_fixture()
+    voters = [dict(v) for v in voters]
+    del voters[0]["commitment"]
+    with pytest.raises(ValueError):
+        build_archive(results, ballots, voters, 1)
+
+
+def test_cli_archive_and_verify_archive(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results, ballots, voters = _audit_fixture()
+    results["mode"] = 0
+    results["quorum"] = 2
+    results["registered_voters"] = len(voters)
+    root = bytes.fromhex(results["voter_root"][2:])
+    results["attestation"] = "0x" + compute_attestation_hash(
+        1, "single", root, results["tallies"],
+        results["total_votes"], results["winning_choice"], results["quorum"],
+    ).hex()
+    results["ballot_chain_head"] = "0x" + compute_ballot_chain(ballots, 1, "single").hex()
+    results_file = tmp_path / "results.json"
+    ballots_file = tmp_path / "ballots.json"
+    voters_file = tmp_path / "voters.json"
+    archive_file = tmp_path / "archive.json"
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    ballots_file.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+    save_voter_set(str(voters_file), voters)
+    run = _run_cli(
+        "archive", "--results", str(results_file), "--ballots", str(ballots_file),
+        "--voters", str(voters_file), "--election-id", "1", "--out", str(archive_file),
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["ballots"] == 3 and summary["voters"] == 5
+    dumped = archive_file.read_text(encoding="utf-8")
+    for voter in voters:
+        assert voter["secret"] not in dumped
+        assert voter["nullifier_secret"] not in dumped
+    run = _run_cli("verify-archive", "--archive", str(archive_file), cwd=repo)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["valid"] is True
+
+
+def test_cli_verify_archive_rejects_tampered_archive(tmp_path):
+    archive = _archive_fixture()
+    archive["election"]["total_votes"] = 99
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(archive), encoding="utf-8")
+    run = _run_cli(
+        "verify-archive", "--archive", str(archive_file),
+        cwd=Path(__file__).resolve().parent.parent,
+    )
+    assert run.returncode == 1
+    report = json.loads(run.stdout)
+    assert report["valid"] is False
+    assert report["checks"]["total_matches"] is False
+
+
+def test_archive_fixture_verifies():
+    fixture = Path(__file__).resolve().parent / "fixtures" / "election-archive.example.json"
+    archive = json.loads(fixture.read_text(encoding="utf-8"))
+    report = verify_archive(archive)
+    assert report["valid"] is True
+    assert report["election_id"] == 7
+    assert report["recomputed"]["total_votes"] == 4
