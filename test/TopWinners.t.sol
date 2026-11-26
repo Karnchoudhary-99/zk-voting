@@ -122,6 +122,34 @@ contract TopWinnersTest is Test {
         assertEq(votes[1], 3);
     }
 
+    function test_topWinnersRejectsZeroK() public {
+        uint256 id = _createApprovalElection();
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidTopK.selector, 0));
+        voting.topWinners(id, 0);
+    }
+
+    function test_topWinnersRejectsKAboveChoiceCount() public {
+        uint256 id = _createApprovalElection();
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidTopK.selector, 4));
+        voting.topWinners(id, 4);
+    }
+
+    function test_topWinnersRejectsUnknownElection() public {
+        vm.expectRevert(abi.encodeWithSelector(ZkVoting.ElectionNotFound.selector, 99));
+        voting.topWinners(99, 1);
+    }
+
+    function test_topWinnersOnEmptyElectionReturnsZeroVotesInOrder() public {
+        uint256 id = _createApprovalElection();
+        (uint256[] memory winners, uint256[] memory votes) = voting.topWinners(id, 3);
+        assertEq(winners[0], 0);
+        assertEq(winners[1], 1);
+        assertEq(winners[2], 2);
+        assertEq(votes[0], 0);
+        assertEq(votes[1], 0);
+        assertEq(votes[2], 0);
+    }
+
     function test_topWinnersTieAtTheCutoffGoesToEarliestChoice() public {
         uint256 id = _createApprovalElection();
         // Red 2, Blue 1, Green 1 — the tie for the last seat goes to Blue.
