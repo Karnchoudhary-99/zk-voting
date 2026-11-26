@@ -48,6 +48,13 @@ jobs:
       - run: |
           ELECTION_ID=1 CHALLENGE_PERIOD=86400 \
             forge script script/SetChallengePeriod.s.sol
+      # Dry-run declaring a registered-voter count (no deployment
+      # given, so the script stands up a fresh system and declares
+      # the 3-voter fixture set on its new election). ELECTION_ID is
+      # required env but ignored on this path.
+      - run: |
+          ELECTION_ID=1 REGISTERED_VOTERS=3 \
+            forge script script/SetRegisteredVoterCount.s.sol
       # ExportResultsTest writes exports/election-1-*.json from a real
       # on-chain election; audit them with the same command an auditor
       # runs, so export/audit drift goes red here.
