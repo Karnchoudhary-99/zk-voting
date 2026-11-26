@@ -33,6 +33,7 @@ a counter.
 - [x] Finalize challenge window (setChallengePeriod, finalize gate, clone copy, fuzz + demo step 17 + operator script)
 - [x] Turnout stats (registered-voter count, turnoutOf, leaderOf, fuzz + demo step 18 + operator script + stats CLI + audit check 12)
 - [x] Vote delegation (delegateVote, revokeDelegation, castDelegatedVote, fuzz + demo step 19 + tooling mirror)
+- [x] Multi-winner top-k (`topWinners` ranks the top k choices by tally in any mode, fuzz + tooling mirror + demo step 20)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) and re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -520,6 +521,29 @@ are in the election's root. Off-chain,
 `tools/voter_tool.py bind-choice-delegate` computes the bound
 (choice, delegate) value a delegated ballot proves.
 
+## Multi-winner top-k (done)
+
+Every mode above elects one winner, but a council or a shortlist
+needs the top k. `topWinners(electionId, k)` returns the top k
+choices by tally in rank order, with their tallies, in any voting
+mode — ballot counts in single/approval elections, Borda points in
+ranked ones, weight in weighted ones — so the same call serves a
+council election and a shortlist alike. Ties go to the
+earliest-listed choice, like `results` and `leaderOf`, so the
+multi-winner ranking can never disagree with the single-winner
+view: top-1 is always the winner, and on a tie the earliest choice
+takes the seat. `k` must be between 1 and the choice count
+(`InvalidTopK`); k equal to the choice count returns the full
+ranking. It is a view, so it reads live tallies before finalization
+too — a dashboard can watch the race for the last seat as ballots
+arrive — and after finalization it reports the frozen result.
+Fourteen unit tests cover approval, ranked, weighted and single
+elections, ties at the top and at the cutoff, bad k, unknown
+elections, empty races and finalized elections; a fuzz invariant
+pins every election's top-k to the ghost tallies (see the fuzz
+section below), and `tools/voter_tool.py top-winners` mirrors the
+ranking off-chain from an export.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
@@ -634,13 +658,13 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-293 Foundry tests green: identity scheme (11), voter registry (13),
+307 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (47),
 approval voting (15), ranked voting (16), instant runoff (9), weighted voting (18),
 voter-root fix (8), results attestation (12), ballot chain (11), export results (1),
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
 election discovery (7), challenge window (12), turnout stats (13),
-vote delegation (23), system invariants (28, stateful fuzz:
+vote delegation (23), multi-winner top-k (14), system invariants (28, stateful fuzz:
 256 runs x depth 100); plus 89 pytest tests for the Python tooling.
 
 ## License
