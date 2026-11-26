@@ -311,9 +311,7 @@ contract DelegationTest is Test {
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.DelegationRedeemed.selector, id, _nullifier(1, id)));
         voting.revokeDelegation(id, _nullifier(1, id), proofA, proofB, proofC);
         // The delegator's direct ballot now hits the spent nullifier.
-        vm.expectRevert(
-            abi.encodeWithSelector(NullifierRegistry.NullifierAlreadySpent.selector, id, _nullifier(1, id))
-        );
+        vm.expectRevert(abi.encodeWithSelector(NullifierRegistry.NullifierAlreadySpent.selector, id, _nullifier(1, id)));
         _cast(id, 1, 1);
     }
 
