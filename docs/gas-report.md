@@ -9,7 +9,7 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 16,076 | 16,404 | 8,500 |
+| ZkVoting | 16,806 | 17,134 | 7,770 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
 | MockVerifier | 1,310 | 1,419 | 23,266 |
@@ -27,9 +27,10 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**5,138,334 gas** in one script run. (`ZkVoting` grew by 306 bytes
-of runtime with the `getElectionIds` view, from the pre-discovery 15,770;
-deployment is up ~61k gas from the pre-discovery 5,076,962.)
+**5,284,777 gas** in one script run. (`ZkVoting` grew by 730 bytes
+of runtime with the challenge-window setter, views and finalize
+gate, from the pre-challenge 16,076; deployment is up ~146k gas
+from the pre-challenge 5,138,334.)
 
 ## Happy-path calls
 
@@ -40,15 +41,19 @@ included), so treat them as upper bounds on the call itself:
 | --- | --- | --- |
 | Create election | `test_createElectionStoresFields` | 298,740 |
 | Cast a ballot (MockVerifier) | `test_castVoteTalliesAndSpendsNullifier` | 511,832 |
-| Finalize (3 ballots, winner picked) | `test_finalizePicksWinner` | 636,981 |
+| Finalize (3 ballots, winner picked) | `test_finalizePicksWinner` | 639,329 |
 | Double-vote rejection | `test_castVoteRejectsDoubleVote` | 533,560 |
 | Cancel an election (1 ballot, then blocked vote + finalize) | `test_cancelElectionBlocksVotesAndFinalize` | 548,205 |
 | Extend the voting window | `test_extendVotingWindowMovesEndLater` | 520,273 |
 | Swap an election's verifier before it opens | `test_setElectionVerifierBeforeOpen` | 726,928 |
 | Pin an explicit verifier + ballot | `test_createElectionPinsExplicitVerifier` | 925,965 |
 | Set a quorum before the window opens | `test_setQuorumStoresAndEmits` | 297,029 |
-| Clone an election (finalized source, quorum copied) | `test_cloneCopiesConfigAndStartsEmpty` | 843,112 |
-| Finalize below quorum (reverts, 1 of 2 ballots) | `test_finalizeRejectsBelowQuorum` | 532,635 |
+| Set a challenge period before the window opens | `test_setChallengePeriodStoresAndEmits` | 306,864 |
+| Finalize inside the challenge window (reverts, 1 ballot) | `test_finalizeRevertsDuringChallengeWindow` | 543,071 |
+| Finalize at the end of the challenge window (1 ballot) | `test_finalizeSucceedsAtChallengeEnd` | 568,038 |
+| Clone an election (finalized source, quorum copied) | `test_cloneCopiesConfigAndStartsEmpty` | 845,281 |
+| Clone an election (challenge period copied) | `test_cloneCopiesChallengePeriod` | 637,489 |
+| Finalize below quorum (reverts, 1 of 2 ballots) | `test_finalizeRejectsBelowQuorum` | 534,982 |
 | Create approval election | `test_createApprovalElectionPinsMode` | 589,078 |
 | Cast an approval ballot (MockVerifier) | `test_castApprovalVoteTalliesEachApprovedChoice` | 577,945 |
 | Finalize approval election (3 ballots) | `test_approvalFinalizeWinnerIsMostApprovals` | 707,693 |
@@ -71,7 +76,7 @@ included), so treat them as upper bounds on the call itself:
 
 ## Invariant fuzz cost
 
-`ZkVotingInvariantsTest`: 20 invariants, 256 runs x depth 100
+`ZkVotingInvariantsTest`: 22 invariants, 256 runs x depth 100
 (25,600 handler calls per invariant, 0 reverts). Full suite runs in
 ~100s locally; the invariant suite dominates that time, as expected
 for stateful fuzzing.
