@@ -80,6 +80,12 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      election (title, mode, finalized, total votes) is printed,
 ///      the same listing `script/ListElections.s.sol` prints for an
 ///      operator against a deployed contract.
+///   17. challenge window: a tenth election carries a 1-day challenge
+///      period — two ballots are cast (Red and Blue), the window
+///      closes, and `finalize` is rejected while the cooling-off
+///      window is open. Once the window passes, the election
+///      finalizes 1-1 with Red winning the tie — the same delay
+///      `script/SetChallengePeriod.s.sol` sets for an operator.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -93,6 +99,7 @@ contract Demo is Script {
     uint256 internal constant BALLOT_CHAIN_ELECTION_ID = 7;
     uint256 internal constant PAUSE_ELECTION_ID = 8;
     uint256 internal constant CLONE_ELECTION_ID = 9;
+    uint256 internal constant CHALLENGE_ELECTION_ID = 10;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -219,6 +226,10 @@ contract Demo is Script {
         // election with the same rules but a fresh tally.
         _cloneDemo(voting, nullifiers);
         _discoveryDemo(voting);
+
+        // Challenge window: a tenth election finalizes only after its
+        // 1-day cooling-off delay has passed.
+        _challengeDemo(voting, nullifiers, voterRoot);
 
         vm.stopBroadcast();
     }
@@ -684,6 +695,67 @@ contract Demo is Script {
         for (uint256 i = 0; i < ids.length; ++i) {
             _printElectionRow(voting, ids[i]);
         }
+    }
+
+    /// @notice Challenge-window half of the demo, split out like the
+    ///   other steps: a tenth election carries a 1-day challenge
+    ///   period. Two voters cast (Red and Blue), the window closes,
+    ///   and `finalize` is rejected while the cooling-off window is
+    ///   open — checked with try/catch because the demo runs under
+    ///   broadcast, where a reverting call must not be sent as a
+    ///   transaction. Once the window passes the election finalizes
+    ///   1-1 with Red winning the tie. The period is frozen once
+    ///   voting opens, so changing it mid-election is rejected too.
+    function _challengeDemo(ZkVoting voting, NullifierRegistry nullifiers, bytes32 voterRoot) internal {
+        string[] memory challengeChoices = new string[](2);
+        challengeChoices[0] = "Red Rover";
+        challengeChoices[1] = "Blue Rover";
+        uint256 challengeId = voting.createElection(
+            "Best Mars Rover - challenge window",
+            challengeChoices,
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        console.log("challenge election:    ", challengeId);
+        require(challengeId == CHALLENGE_ELECTION_ID, "demo: challenge election id drifted");
+
+        voting.setChallengePeriod(challengeId, 1 days);
+        require(voting.challengePeriodOf(challengeId) == 1 days, "demo: challenge period was not set");
+        (,,,,, uint256 votingEnd,,,,) = voting.getElection(challengeId);
+        require(voting.finalizeAt(challengeId) == votingEnd + 1 days, "demo: finalizeAt is not votingEnd + period");
+        console.log("challenge period:      1 day");
+
+        vm.warp(block.timestamp + 1 hours);
+        try voting.setChallengePeriod(challengeId, 2 days) {
+            revert("demo: challenge period changed after opening");
+        } catch {}
+        console.log("period frozen at open: true");
+
+        bytes32 challengeNullifier1 = Identity.computeNullifier(0xB001, CHALLENGE_ELECTION_ID);
+        voting.castVote(CHALLENGE_ELECTION_ID, challengeNullifier1, 0, proofA, proofB, proofC);
+        bytes32 challengeNullifier2 = Identity.computeNullifier(0xB002, CHALLENGE_ELECTION_ID);
+        voting.castVote(CHALLENGE_ELECTION_ID, challengeNullifier2, 1, proofA, proofB, proofC);
+        console.log("challenge ballots:     ", nullifiers.spentCount(CHALLENGE_ELECTION_ID));
+
+        vm.warp(votingEnd + 1);
+        try voting.finalize(CHALLENGE_ELECTION_ID) {
+            revert("demo: finalize succeeded inside the challenge window");
+        } catch {}
+        console.log("finalize in window:    rejected");
+
+        vm.warp(votingEnd + 1 days);
+        voting.finalize(CHALLENGE_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) =
+            voting.results(CHALLENGE_ELECTION_ID);
+        console.log("challenge tally Red:   ", tallies[0]);
+        console.log("challenge tally Blue:  ", tallies[1]);
+        console.log("challenge total:       ", total);
+        console.log("challenge winner:      ", winner);
+        console.log("challenge finalized:   ", finalized);
+        require(winner == 0, "demo: challenge winner should be Red on the 1-1 tie");
     }
 
     /// @notice One row of the discovery listing: id, title, mode,
