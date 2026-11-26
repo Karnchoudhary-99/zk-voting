@@ -330,6 +330,24 @@ python3 tools/voter_tool.py stats \
 #    percent, per-choice votes and shares, leader and margin, quorum.
 ```
 
+When the election fills several seats (a council, a shortlist),
+read the top-k ranking the same way — live before finalization
+from `topWinners(electionId, k)` on-chain, or after the fact from
+the export:
+
+```sh
+python3 tools/voter_tool.py top-winners \
+  --results exports/election-<id>-results.json \
+  --ballots exports/election-<id>-ballots.json \
+  --voters <voter-set.json> --election-id <id> --seats <k>
+# -> the top-k choices in rank order with names and votes, the
+#    cutoff tally, and the gap over the best non-winner (null when
+#    k covers every choice) — so a close race for the last seat is
+#    visible in the report. Ties go to the earliest-listed choice,
+#    like the winner, so the ranking can never disagree with
+#    `results` about who is ahead.
+```
+
 ## 7. Re-run an election (clone)
 
 A finished or cancelled election can be re-run without retyping
