@@ -542,13 +542,15 @@ elections, ties at the top and at the cutoff, bad k, unknown
 elections, empty races and finalized elections; a fuzz invariant
 pins every election's top-k to the ghost tallies (see the fuzz
 section below), and `tools/voter_tool.py top-winners` mirrors the
-ranking off-chain from an export.
+ranking off-chain from an export. Demo step 20 elects a 3-seat
+council from five candidates (Deimos 3, Ares 2, Phobos 2) and
+reads the ranking live before finalization and again after it.
 
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 28 invariants, 256 runs x depth 100,
+  elections, ballots): 29 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -584,10 +586,13 @@ ranking off-chain from an export.
   snapshot too. A 26th pins every delegation to its ghost record, a
   27th pins every redeemed delegation's nullifier to spent, and a
   28th pins every live (unredeemed) delegation's nullifier to
-  unspent — delegation lends the vote without spending it.
+  unspent — delegation lends the vote without spending it. A 29th
+  pins every election's top-k, for every k, to the ghost tallies —
+  so a council or shortlist read can never disagree with the
+  ballots that produced it.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 21,738 bytes runtime), full-system
-  deployment at 6,274,104 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 22,428 bytes runtime), full-system
+  deployment at 6,412,550 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
@@ -658,14 +663,14 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-307 Foundry tests green: identity scheme (11), voter registry (13),
+308 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (47),
 approval voting (15), ranked voting (16), instant runoff (9), weighted voting (18),
 voter-root fix (8), results attestation (12), ballot chain (11), export results (1),
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
 election discovery (7), challenge window (12), turnout stats (13),
-vote delegation (23), multi-winner top-k (14), system invariants (28, stateful fuzz:
-256 runs x depth 100); plus 89 pytest tests for the Python tooling.
+vote delegation (23), multi-winner top-k (14), system invariants (29, stateful fuzz:
+256 runs x depth 100); plus 96 pytest tests for the Python tooling.
 
 ## License
 

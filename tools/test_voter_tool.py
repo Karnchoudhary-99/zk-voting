@@ -44,6 +44,7 @@ from voter_tool import (  # noqa: E402
     receipt_for_ballot,
     save_voter_set,
     simulate_election,
+    top_winners,
     unpack_ranking,
     verify_proof,
     voter_commitments,
@@ -564,6 +565,105 @@ def test_cli_stats(tmp_path):
     assert stats["turnout_bps"] == 6000
     assert stats["leader"] == 0
     assert stats["margin"] == 1
+
+
+def _top_winners_fixture(election_id=2):
+    """Approval fixture: 5 seed-42 voters, 3 ballots, tallies 2/1/2."""
+    voters = generate_voter_set(5, seed=42)
+    ballots = [
+        {"nullifier": "0x" + compute_nullifier(int(voters[i]["nullifier_secret"], 16), election_id).hex(), "choice": c}
+        for i, c in [(0, 5), (1, 6), (2, 1)]
+    ]
+    results = {
+        "election_id": election_id,
+        "title": "Best Mars Rover",
+        "choices": ["Red Rover", "Blue Rover", "Green Rover"],
+        "voter_root": "0x" + merkle_root(voter_commitments(voters)).hex(),
+        "tallies": [2, 1, 2],
+        "total_votes": 3,
+        "winning_choice": 0,
+        "finalized": True,
+        "cancelled": False,
+        "mode": 1,
+    }
+    return results, ballots, voters
+
+
+def test_top_winners_ranks_approval_tallies():
+    results, ballots, voters = _top_winners_fixture()
+    ranked = top_winners(results, ballots, voters, election_id=2, k=2, mode="approval")
+    assert ranked["seats"] == 2
+    assert ranked["winners"] == [
+        {"choice": 0, "name": "Red Rover", "votes": 2},
+        {"choice": 2, "name": "Green Rover", "votes": 2},
+    ]
+    assert ranked["cutoff_votes"] == 2
+    assert ranked["next_votes"] == 1
+    assert ranked["margin"] == 1
+    assert ranked["tallies"] == [2, 1, 2]
+    assert ranked["valid_ballots"] is True
+
+
+def test_top_winners_full_ranking_has_no_next():
+    results, ballots, voters = _top_winners_fixture()
+    ranked = top_winners(results, ballots, voters, election_id=2, k=3, mode="approval")
+    assert [w["choice"] for w in ranked["winners"]] == [0, 2, 1]
+    assert ranked["next_votes"] is None
+    assert ranked["margin"] is None
+
+
+def test_top_winners_tie_at_cutoff_goes_earliest():
+    results, ballots, voters = _top_winners_fixture()
+    tied = [{**b, "choice": 7} for b in ballots]
+    ranked = top_winners(results, tied, voters, election_id=2, k=2, mode="approval")
+    assert [w["choice"] for w in ranked["winners"]] == [0, 1]
+    assert ranked["cutoff_votes"] == 3
+    assert ranked["margin"] == 0
+
+
+def test_top_winners_ignores_tampered_export_tallies():
+    results, ballots, voters = _top_winners_fixture()
+    tampered = {**results, "tallies": [0, 5, 0], "winning_choice": 1}
+    ranked = top_winners(tampered, ballots, voters, election_id=2, k=2, mode="approval")
+    assert [w["choice"] for w in ranked["winners"]] == [0, 2]
+    assert ranked["tallies"] == [2, 1, 2]
+
+
+def test_top_winners_rejects_bad_seats():
+    results, ballots, voters = _top_winners_fixture()
+    with pytest.raises(ValueError, match="seats must be between 1 and 3"):
+        top_winners(results, ballots, voters, election_id=2, k=0, mode="approval")
+    with pytest.raises(ValueError, match="seats must be between 1 and 3"):
+        top_winners(results, ballots, voters, election_id=2, k=4, mode="approval")
+
+
+def test_top_winners_export_mode_wins_over_argument():
+    # The export says approval (mode 1); the caller's "single"
+    # default must not reinterpret the bitmasks as choices.
+    results, ballots, voters = _top_winners_fixture()
+    ranked = top_winners(results, ballots, voters, election_id=2, k=2)
+    assert ranked["mode"] == "approval"
+    assert ranked["tallies"] == [2, 1, 2]
+
+
+def test_cli_top_winners(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results, ballots, voters = _top_winners_fixture()
+    results_file = tmp_path / "results.json"
+    ballots_file = tmp_path / "ballots.json"
+    voters_file = tmp_path / "voters.json"
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    ballots_file.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+    save_voter_set(str(voters_file), voters)
+    run = _run_cli(
+        "top-winners", "--results", str(results_file), "--ballots", str(ballots_file),
+        "--voters", str(voters_file), "--election-id", "2", "--seats", "2", cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    ranked = json.loads(run.stdout)
+    assert [w["choice"] for w in ranked["winners"]] == [0, 2]
+    assert ranked["cutoff_votes"] == 2
+    assert ranked["margin"] == 1
 
 
 def test_compute_attestation_hash_matches_on_chain():

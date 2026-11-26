@@ -100,6 +100,11 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      The election finalizes Red 3, Blue 1 from 4 ballots, and
 ///      the ballot chain is checked against a recomputation from
 ///      the pure helpers, delegated ballots included.
+///   20. multi-winner top-k: a thirteenth election elects a 3-seat
+///      council from five candidates by approval ballot — Deimos
+///      takes 3 approvals, Ares and Phobos 2 each — and `topWinners`
+///      names the three seats in rank order, live before
+///      finalization and again after it.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -116,6 +121,7 @@ contract Demo is Script {
     uint256 internal constant CHALLENGE_ELECTION_ID = 10;
     uint256 internal constant STATS_ELECTION_ID = 11;
     uint256 internal constant DELEGATION_ELECTION_ID = 12;
+    uint256 internal constant TOP_WINNERS_ELECTION_ID = 13;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -255,6 +261,10 @@ contract Demo is Script {
         // two lend their votes to voter 1, one revokes and votes
         // directly, and voter 1 redeems both loans in one ballot.
         _delegationDemo(voting, nullifiers);
+
+        // Multi-winner top-k: a thirteenth election elects a 3-seat
+        // council from five candidates by approval ballot.
+        _topWinnersDemo(voting, nullifiers, voterRoot);
 
         vm.stopBroadcast();
     }
@@ -996,5 +1006,64 @@ contract Demo is Script {
         console.log("delegation finalized:  ", finalized);
         require(tallies[0] == 3 && tallies[1] == 1 && total == 4, "demo: delegation tally drifted");
         require(winner == 0, "demo: delegation winner should be Red");
+    }
+
+    /// @notice Multi-winner top-k: a thirteenth election elects a
+    ///   3-seat council from five candidates by approval ballot.
+    /// @dev Voter 1 approves Ares + Deimos, voter 2 approves Phobos
+    ///   + Deimos + Olympus, voter 3 approves Ares + Phobos +
+    ///   Deimos — tallies Deimos 3, Ares 2, Phobos 2, Olympus 1,
+    ///   Elysium 0 — so the three seats go to Deimos, Ares and
+    ///   Phobos, in that order. The ranking is read live before
+    ///   finalization and checked again after it.
+    function _topWinnersDemo(ZkVoting voting, NullifierRegistry nullifiers, bytes32 voterRoot) internal {
+        string[] memory councilChoices = new string[](5);
+        councilChoices[0] = "Ares";
+        councilChoices[1] = "Phobos";
+        councilChoices[2] = "Deimos";
+        councilChoices[3] = "Olympus";
+        councilChoices[4] = "Elysium";
+        uint256 councilId = voting.createApprovalElection(
+            "Mars Council - top 3",
+            councilChoices,
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        console.log("council election:     ", councilId);
+        require(councilId == TOP_WINNERS_ELECTION_ID, "demo: council election id drifted");
+
+        vm.warp(block.timestamp + 1 hours);
+        bytes32 councilNullifier1 = Identity.computeNullifier(0xB001, TOP_WINNERS_ELECTION_ID);
+        voting.castApprovalVote(TOP_WINNERS_ELECTION_ID, councilNullifier1, 5, proofA, proofB, proofC);
+        bytes32 councilNullifier2 = Identity.computeNullifier(0xB002, TOP_WINNERS_ELECTION_ID);
+        voting.castApprovalVote(TOP_WINNERS_ELECTION_ID, councilNullifier2, 14, proofA, proofB, proofC);
+        bytes32 councilNullifier3 = Identity.computeNullifier(0xB003, TOP_WINNERS_ELECTION_ID);
+        voting.castApprovalVote(TOP_WINNERS_ELECTION_ID, councilNullifier3, 7, proofA, proofB, proofC);
+        console.log("council ballots:      ", nullifiers.spentCount(TOP_WINNERS_ELECTION_ID));
+
+        // Live read, before finalization: Deimos 3, Ares 2, Phobos 2.
+        (uint256[] memory liveWinners, uint256[] memory liveVotes) = voting.topWinners(TOP_WINNERS_ELECTION_ID, 3);
+        require(liveWinners[0] == 2 && liveWinners[1] == 0 && liveWinners[2] == 1, "demo: live top-3 drifted");
+        require(liveVotes[0] == 3 && liveVotes[1] == 2 && liveVotes[2] == 2, "demo: live top-3 votes drifted");
+        console.log("live top-3:           Deimos, Ares, Phobos");
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(TOP_WINNERS_ELECTION_ID);
+        (uint256[] memory winners, uint256[] memory votes) = voting.topWinners(TOP_WINNERS_ELECTION_ID, 3);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) =
+            voting.results(TOP_WINNERS_ELECTION_ID);
+        console.log("council tallies:      ", tallies[0], tallies[1], tallies[2]);
+        console.log("council tallies cont: ", tallies[3], tallies[4]);
+        console.log("council total:        ", total);
+        console.log("council winner:       ", winner);
+        console.log("council finalized:    ", finalized);
+        require(
+            winners[0] == 2 && winners[1] == 0 && winners[2] == 1 && votes[0] == 3 && votes[1] == 2 && votes[2] == 2,
+            "demo: finalized top-3 drifted"
+        );
+        require(winner == 2, "demo: council winner should be Deimos");
     }
 }

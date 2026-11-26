@@ -52,6 +52,10 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///     margin always match the ghost state (totals, counts, tallies),
 ///     so the dashboard views can never disagree with the ballots
 ///     and declarations that produced them.
+///   - multi-winner: every election's on-chain top-k always matches
+///     the ghost tallies, for every k from 1 to the choice count, so
+///     a council or shortlist read can never disagree with the
+///     ballots that produced it.
 ///   - voting modes: each election's on-chain mode always matches the
 ///     ghost mode — the mode is fixed at creation and never changes,
 ///     so a ballot can never be counted under the wrong rules.
@@ -373,6 +377,35 @@ contract ZkVotingInvariantsTest is Test {
             assertEq(onLeaderVotes, leaderVotes, "leader votes != ghost max tally");
             assertEq(onRunnerUp, runnerUp, "runner-up != ghost second tally");
             assertEq(onMargin, leaderVotes - runnerUp, "margin != ghost gap");
+        }
+    }
+
+    /// @notice Every election's on-chain top-k matches the ghost tallies.
+    /// @dev For every election and every k from 1 to the choice count,
+    ///   the winners are the k highest ghost tallies in rank order
+    ///   (ties to the earliest choice, like `leaderOf`), and the votes
+    ///   are those tallies — in every mode, since the view reads the
+    ///   same tallies the fuzz already pins down.
+    function invariant_topWinnersMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            uint256 n = handler.ghostChoiceCount(id);
+            for (uint256 k = 1; k <= n; ++k) {
+                (uint256[] memory winners, uint256[] memory votes) = handler.voting().topWinners(id, k);
+                // Expected ranking from the ghost tallies: the same
+                // selection the view performs, recomputed here.
+                bool[] memory taken = new bool[](n);
+                for (uint256 slot = 0; slot < k; ++slot) {
+                    uint256 best = n;
+                    for (uint256 i = 0; i < n; ++i) {
+                        if (taken[i]) continue;
+                        if (best == n || handler.ghostTallies(id, i) > handler.ghostTallies(id, best)) best = i;
+                    }
+                    taken[best] = true;
+                    assertEq(winners[slot], best, "top-k winner != ghost rank");
+                    assertEq(votes[slot], handler.ghostTallies(id, best), "top-k votes != ghost tally");
+                }
+            }
         }
     }
 
