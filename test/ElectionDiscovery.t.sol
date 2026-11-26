@@ -40,7 +40,13 @@ contract ElectionDiscoveryTest is Test {
 
     function _createElection(string memory title) internal returns (uint256) {
         return voting.createElection(
-            title, _choices(), voterRoot, IVerifier(address(0)), block.timestamp, block.timestamp, block.timestamp + 1 days
+            title,
+            _choices(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
         );
     }
 
