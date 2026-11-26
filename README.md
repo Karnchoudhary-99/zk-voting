@@ -17,7 +17,7 @@ a counter.
 - [x] Invariant fuzz tests + gas report
 - [x] Off-chain voter tooling (Python: commitments, roots, proofs, tally audit)
 - [x] Election administration (cancel, extend window, threat model, runbook)
-- [x] Independent results audit (export script + 11-check audit vs ballots and voter set)
+- [x] Independent results audit (export script + 12-check audit vs ballots and voter set)
 - [x] Results attestation (on-chain anchor of the finalized result hash; tooling mirror + audit check)
 - [x] Ballot chain (tamper-evident hash chain over cast ballots; tooling mirror + audit check)
 - [x] Per-election verifier pinning (each election pins its verifier at creation; pre-open swap, frozen once voting opens)
@@ -31,6 +31,7 @@ a counter.
 - [x] Election cloning (cloneElection copies config into a fresh election with a new window; fuzz + demo step 15 + operator script)
 - [x] Election discovery (paginated `getElectionIds` + `ListElections` operator script + demo step 16)
 - [x] Finalize challenge window (setChallengePeriod, finalize gate, clone copy, fuzz + demo step 17 + operator script)
+- [x] Turnout stats (registered-voter count, turnoutOf, leaderOf, fuzz + demo step 18 + operator script + stats CLI + audit check 12)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) and re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -316,8 +317,8 @@ Red wins with 4 weighted votes from 3 ballots.
   ballots and voter set (see below), and `simulate-election`, which
   runs a whole election off-chain — voter set, root, shuffled ballots
   at a chosen turnout, recomputed tally, ballot receipts, and the
-  full audit (8 checks, plus a quorum check when the election
-  carries one) — so the authority can dry-run an election and
+  full audit (10 checks: the 8 base checks plus the quorum and
+  ballot-chain checks the simulation carries) — so the authority can dry-run an election and
   demos can run one without touching a chain. `simulate-election
   --quorum N` reports whether the simulated turnout clears the bar,
   and exits non-zero when it does not — the same verdict `finalize`
@@ -355,7 +356,7 @@ python3 tools/voter_tool.py audit-results \
   --voters tools/fixtures/voter-set.json --election-id 1
 ```
 
-It checks 10 things and exits non-zero if any fails: the exported
+It checks 12 things and exits non-zero if any fails: the exported
 tallies/total/winner recompute from the ballots, the election is
 finalized and not cancelled, no duplicate nullifiers, no out-of-range
 choices, the exported voter root is the Merkle root of the voter set,
@@ -366,7 +367,11 @@ recomputed total meets the exported quorum (the export always carries
 one now; exports written before quorums existed skip that check),
 and — when the election was attested — the attestation hash recomputed
 from the exported fields matches the on-chain anchor (exports from
-unattested elections skip that check). `test/ExportResults.t.sol` runs a real election and writes both export
+unattested elections skip that check), the ballot-chain head
+recomputed from the ballot list matches the exported head (exports
+without one skip that check), and the exported registered-voter
+count matches the voter set (exports without one skip that check).
+`test/ExportResults.t.sol` runs a real election and writes both export
 files, and CI audits them with the same command above.
 
 Each voter can also check their own ballot was counted: `receipt
@@ -438,11 +443,39 @@ audit (its nullifier is unspent on-chain, so a careful auditor
 compares the ballot count against `totalVotes` too — the audit
 already does, via `total_matches`).
 
+## Turnout stats (done)
+
+Turnout is a headline stat, not a gate. The authority declares how
+many voters an election's root covers with `setRegisteredVoterCount`
+before the window opens (0 = undeclared, the default) — frozen once
+voting opens, like the quorum, so the denominator cannot move after
+ballots are cast — and `turnoutOf` reports `(totalVotes,
+registeredVoterCount, turnoutBps)`. The basis points round down (2 of
+3 is 6666), report 0 when no count was declared, and report over
+10000 honestly when the declared count understates the ballots cast:
+the overrun is the signal the declaration disagrees with the ballots,
+not a value to cap away. The count never gates voting or finalization
+— the voter root is the only admission check — so a wrong count can
+only misstate the stat, never strand a ballot.
+
+`leaderOf` reports the live leader with its margin over the runner-up
+(first-max leader, ties to the earliest choice, margin 0 on a tie), so
+a dashboard can show the race before finalization. `cloneElection`
+copies the count with the rest of the config.
+
+Off-chain, `tools/voter_tool.py stats` prints the same numbers from
+the export (turnout, per-choice shares of the tally total, leader and
+margin, quorum status) — recomputed from the ballots, never trusting
+the export's tallies — and the export carries `registered_voters`, so
+the auditor's twelfth check compares the authority's declaration
+against the voter set it holds. `script/SetRegisteredVoterCount.s.sol`
+is the operator script for the declaration (CI dry-runs it).
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 22 invariants, 256 runs x depth 100,
+  elections, ballots): 25 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -469,10 +502,16 @@ already does, via `total_matches`).
   `1 .. electionsCreated`, in creation order, pages included, a 21st
   pins every election's challenge period to its ghost period, and a
   22nd pins every finalized election to its challenge window: it was
-  only finalized at or after `votingEnd + challengePeriod`.
+  only finalized at or after `votingEnd + challengePeriod`. A 23rd
+  pins every election's declared registered-voter count to its ghost
+  count, a 24th pins every election's turnout to the ghost total,
+  count and recomputed basis points, and a 25th pins every election's
+  live leader, runner-up and margin to the ghost tallies, in every
+  mode — and the clone invariant checks the registered-voter count
+  snapshot too.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 16,806 bytes runtime), full-system
-  deployment at 5,284,777 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 17,816 bytes runtime), full-system
+  deployment at 5,487,373 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
@@ -543,14 +582,14 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-251 Foundry tests green: identity scheme (11), voter registry (13),
+267 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (47),
 approval voting (15), ranked voting (16), instant runoff (9), weighted voting (18),
 voter-root fix (8), results attestation (12), ballot chain (11), export results (1),
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
-election discovery (7), challenge window (12),
-system invariants (22, stateful fuzz:
-256 runs x depth 100); plus 79 pytest tests for the Python tooling.
+election discovery (7), challenge window (12), turnout stats (13),
+system invariants (25, stateful fuzz:
+256 runs x depth 100); plus 87 pytest tests for the Python tooling.
 
 ## License
 

@@ -89,22 +89,32 @@ limitation is a real gap, not a roadmap promise.
 - Finalizing below the quorum → reverts (`QuorumNotMet`); the quorum
   itself can only be set before the window opens, and a finalized
   election always met its quorum (`test/ZkVotingInvariants.t.sol`,
-  22 invariants, fuzzed).
+  25 invariants, fuzzed).
 - Finalizing inside the challenge window → reverts
   (`ChallengeWindowOpen`, with the earliest finalize time); the
   period itself can only be set before the window opens, is capped
   at 365 days (so it can never become a finalization lock-up), and
   a finalized election always waited out its window
-  (`test/ZkVotingInvariants.t.sol`, 22 invariants, fuzzed).
+  (`test/ZkVotingInvariants.t.sol`, 25 invariants, fuzzed).
+- A wrong registered-voter count can only misstate the turnout stat,
+  never the tally: the count is the authority's declaration (the
+  contract cannot count a Merkle root's leaves), it is frozen once
+  voting opens, and an understated count reports turnout over 100%
+  rather than being capped — the overrun is visible, not silent.
+  The auditor's twelfth check compares the declaration against the
+  voter set, and the fuzz pins the on-chain count, turnout and
+  leader to the ghost state (`invariant_registeredVoterCountMatchesGhost`,
+  `invariant_turnoutMatchesGhost`, `invariant_leaderMatchesGhost`,
+  25 invariants, fuzzed).
 - Finalized tallies never change; cancelled tallies stay frozen at
   the cancel-time total; voting ends only move forward; each
   election's pinned verifier always matches its ghost pin
-  (`test/ZkVotingInvariants.t.sol`, 22 invariants, fuzzed).
+  (`test/ZkVotingInvariants.t.sol`, 25 invariants, fuzzed).
 - Approval ballots: an empty bitmask or a bit above the choice count
   → reverts (`InvalidApprovals`); `castVote` on an approval election
   and `castApprovalVote` on a single-choice election → revert
   (`WrongVotingMode`); the fuzz pins the mode per election
-  (`invariant_votingModeMatchesGhost`, 22 invariants, fuzzed) and
+  (`invariant_votingModeMatchesGhost`, 25 invariants, fuzzed) and
   checks approval tally arithmetic — tallies sum to between
   `totalVotes` and `totalVotes * choices`, no tally above
   `totalVotes`.
@@ -170,7 +180,7 @@ limitation is a real gap, not a roadmap promise.
   change any cast ballot or tally: it only blocks new ballots, and
   a ballot attempted while paused spends no nullifier. The fuzz
   pins the on-chain flag to the ghost flag
-  (`invariant_pausedStateMatchesGhost`, 22 invariants, fuzzed).
+  (`invariant_pausedStateMatchesGhost`, 25 invariants, fuzzed).
 - `cloneElection` is owner-only, so a compromised owner key can
   re-run an election under its existing rules — but the clone adds
   no new trust: it can only copy a configuration the owner could
@@ -179,7 +189,7 @@ limitation is a real gap, not a roadmap promise.
   (nullifiers are per-election, and the clone starts with zero
   tallies and its own chain genesis). The fuzz pins every clone's
   configuration to what its source held at clone time
-  (`invariant_cloneMatchesSource`, 22 invariants, fuzzed).
+  (`invariant_cloneMatchesSource`, 25 invariants, fuzzed).
 
 ## Out of scope
 
