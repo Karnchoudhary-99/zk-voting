@@ -30,6 +30,8 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py irv --ballots ballots.json --choices 3
     python3 tools/voter_tool.py audit-results --results exports/election-1-results.json \\
         --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json --election-id 1
+    python3 tools/voter_tool.py stats --results exports/election-1-results.json \\
+        --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json --election-id 1
     python3 tools/voter_tool.py attestation-hash --results exports/election-1-results.json
     python3 tools/voter_tool.py ballot-chain --ballots exports/election-1-ballots.json --election-id 1
     python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \\
@@ -62,6 +64,7 @@ __all__ = [
     "load_voter_set",
     "audit_ballots",
     "audit_results",
+    "compute_stats",
     "simulate_election",
     "plan_election",
     "pack_ranking",
@@ -844,6 +847,12 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
       it — a ballot list that drops, inserts, reorders or alters a
       ballot fails this check even when its tallies still add up. An
       export without a chain head skips the check.
+    * when the export carries a ``registered_voters`` count
+      (``script/ResultsJson.sol`` writes it from
+      ``ZkVoting.registeredVoterCountOf``), it matches the voter
+      set the auditor holds — a declaration that disagrees with
+      the set fails the audit even when its tallies still add up.
+      An export without the field skips the check.
 
     When the export carries a ``mode`` (``script/ResultsJson.sol``
     writes the ``VotingMode`` enum value), that mode governs the
@@ -930,11 +939,98 @@ def audit_results(results: dict, ballots: list[dict], voters: list[dict], electi
                 checks["ballot_chain_matches"] = anchored_head == compute_ballot_chain(ballots, election_id, mode)
         except (ValueError, TypeError):
             checks["ballot_chain_matches"] = False
+    if "registered_voters" in results:
+        checks["registered_voters_match"] = results["registered_voters"] == len(voters)
     return {
         "checks": checks,
         "recomputed": recomputed,
         "unknown_nullifiers": unknown_nullifiers,
         "valid": all(checks.values()),
+    }
+
+
+def compute_stats(results: dict, ballots: list[dict], voters: list[dict], election_id: int, mode: str = "single") -> dict:
+    """Turnout and race stats for one exported election, recomputed from its ballots.
+
+    ``results`` is the JSON ``script/ExportResults.s.sol`` writes,
+    ``ballots`` the list collected from ``BallotCast`` events and
+    ``voters`` the authority's voter set — the same triple
+    ``audit_results`` reads. Nothing here trusts the export's
+    tallies: the tallies, total and winner are recomputed with
+    ``audit_ballots``, so a tampered export reports the ballots'
+    stats, not the export's.
+
+    Returned fields:
+
+    * ``ballots_cast`` / ``registered_voters`` / ``turnout_bps`` /
+      ``turnout_pct`` — the turnout headline. ``registered_voters``
+      is the export's declared count when the export carries one,
+      else the size of the voter set the auditor holds; the basis
+      points round down like ``ZkVoting.turnoutOf`` (0 when no
+      count is declared anywhere, over 10000 when the declared
+      count understates the ballots cast);
+    * ``tallies`` and per-choice ``shares`` — each share is a
+      choice's part of the tally total in basis points (in single
+      mode the tallies sum to the ballots cast, so a share is a
+      vote share; in approval mode it is a share of approvals, in
+      ranked mode of Borda points, in weighted mode of weight);
+    * ``leader`` / ``leader_votes`` / ``runner_up_votes`` / ``margin``
+      — the live leader and its gap over the runner-up, the same
+      values ``ZkVoting.leaderOf`` reports (ties go to the earliest
+      choice, margin 0 on a tie);
+    * ``quorum`` / ``quorum_met`` and ``finalized`` — the bar and
+      whether the recomputed total clears it;
+    * ``valid_ballots`` — False when the ballot list itself has a
+      duplicate nullifier or an invalid choice, in which case the
+      stats describe the valid ballots only.
+    """
+    # The export's mode is the on-chain truth when present.
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    choice_count = len(results["choices"])
+    recomputed = audit_ballots(ballots, choice_count, mode=mode)
+    tallies = recomputed["tallies"]
+    total = recomputed["total_votes"]
+    declared = results.get("registered_voters")
+    if isinstance(declared, int) and not isinstance(declared, bool):
+        registered = declared
+    else:
+        registered = len(voters)
+    turnout_bps = 0 if registered == 0 else (total * 10000) // registered
+    leader = recomputed["winning_choice"]
+    leader_votes = tallies[leader]
+    runner_up = max((t for i, t in enumerate(tallies) if i != leader), default=0)
+    tally_total = sum(tallies)
+    shares = [
+        {
+            "choice": i,
+            "name": results["choices"][i],
+            "votes": tallies[i],
+            "share_bps": 0 if tally_total == 0 else (tallies[i] * 10000) // tally_total,
+        }
+        for i in range(choice_count)
+    ]
+    quorum = results.get("quorum", 0)
+    return {
+        "election_id": election_id,
+        "title": results.get("title"),
+        "mode": mode,
+        "finalized": bool(results.get("finalized")),
+        "ballots_cast": total,
+        "registered_voters": registered,
+        "declared_registered_voters": declared,
+        "turnout_bps": turnout_bps,
+        "turnout_pct": turnout_bps / 100,
+        "tallies": tallies,
+        "shares": shares,
+        "leader": leader,
+        "leader_votes": leader_votes,
+        "runner_up_votes": runner_up,
+        "margin": leader_votes - runner_up,
+        "quorum": quorum,
+        "quorum_met": total >= quorum,
+        "valid_ballots": recomputed["valid"],
     }
 
 
@@ -1258,6 +1354,17 @@ def main(argv: list[str] | None = None) -> int:
     audit_results_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
                                  help="voting mode of the exported election (default single; the export's own mode field wins when present)")
 
+    stats_p = sub.add_parser(
+        "stats",
+        help="turnout and race stats for an exported election, recomputed from its ballots",
+    )
+    stats_p.add_argument("--results", required=True, help="JSON file written by script/ExportResults.s.sol")
+    stats_p.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    stats_p.add_argument("--voters", required=True, help="voter-set JSON file")
+    stats_p.add_argument("--election-id", type=int, required=True)
+    stats_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                         help="voting mode of the exported election (default single; the export's own mode field wins when present)")
+
     attestation_hash_p = sub.add_parser(
         "attestation-hash",
         help="compute the attestation hash of an exported result (compare with ZkVoting.attestationOf)",
@@ -1375,6 +1482,15 @@ def main(argv: list[str] | None = None) -> int:
             result = audit_results(results, ballot_list, voters, args.election_id, mode=args.mode)
             print(json.dumps(result, indent=2))
             return 0 if result["valid"] else 1
+        elif args.command == "stats":
+            with open(args.results, encoding="utf-8") as handle:
+                results = json.load(handle)
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            voters = load_voter_set(args.voters)
+            result = compute_stats(results, ballot_list, voters, args.election_id, mode=args.mode)
+            print(json.dumps(result, indent=2))
+            return 0
         elif args.command == "attestation-hash":
             with open(args.results, encoding="utf-8") as handle:
                 results = json.load(handle)

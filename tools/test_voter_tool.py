@@ -31,6 +31,7 @@ from voter_tool import (  # noqa: E402
     compute_irv,
     compute_receipt,
     compute_nullifier,
+    compute_stats,
     compute_weighted_leaf,
     generate_voter_set,
     keccak256,
@@ -458,6 +459,110 @@ def test_audit_results_without_quorum_skips_quorum_check():
     report = audit_results(results, ballots, voters, election_id=1)
     assert "quorum_met" not in report["checks"]
     assert report["valid"] is True
+
+
+def test_compute_stats_turnout_and_leader():
+    results, ballots, voters = _audit_fixture()
+    results["registered_voters"] = 5
+    stats = compute_stats(results, ballots, voters, election_id=1)
+    assert stats["ballots_cast"] == 3
+    assert stats["registered_voters"] == 5
+    assert stats["turnout_bps"] == 6000
+    assert stats["turnout_pct"] == 60.0
+    assert stats["tallies"] == [2, 1]
+    # Shares round down per choice, so they need not sum to 10000.
+    assert stats["shares"] == [
+        {"choice": 0, "name": "Red Rover", "votes": 2, "share_bps": 6666},
+        {"choice": 1, "name": "Blue Rover", "votes": 1, "share_bps": 3333},
+    ]
+    assert stats["leader"] == 0
+    assert stats["leader_votes"] == 2
+    assert stats["runner_up_votes"] == 1
+    assert stats["margin"] == 1
+    assert stats["quorum_met"] is True
+    assert stats["valid_ballots"] is True
+
+
+def test_compute_stats_without_declared_count_uses_voter_set():
+    results, ballots, voters = _audit_fixture()
+    stats = compute_stats(results, ballots, voters, election_id=1)
+    assert stats["registered_voters"] == 5
+    assert stats["declared_registered_voters"] is None
+    assert stats["turnout_bps"] == 6000
+
+
+def test_compute_stats_empty_election():
+    results, ballots, voters = _audit_fixture()
+    stats = compute_stats({**results, "tallies": [0, 0], "total_votes": 0}, [], voters, election_id=1)
+    assert stats["ballots_cast"] == 0
+    assert stats["turnout_bps"] == 0
+    assert stats["leader"] == 0
+    assert stats["leader_votes"] == 0
+    assert stats["runner_up_votes"] == 0
+    assert stats["margin"] == 0
+    assert stats["shares"][0]["share_bps"] == 0
+
+
+def test_compute_stats_tie_has_zero_margin():
+    results, ballots, voters = _audit_fixture()
+    tied = [
+        {"nullifier": "0x" + compute_nullifier(int(voters[i]["nullifier_secret"], 16), 1).hex(), "choice": c}
+        for i, c in [(0, 0), (1, 1)]
+    ]
+    stats = compute_stats({**results, "tallies": [1, 1], "total_votes": 2}, tied, voters, election_id=1)
+    assert stats["ballots_cast"] == 2
+    assert stats["leader"] == 0
+    assert stats["leader_votes"] == 1
+    assert stats["runner_up_votes"] == 1
+    assert stats["margin"] == 0
+
+
+def test_compute_stats_overruns_on_understated_count():
+    results, ballots, voters = _audit_fixture()
+    results["registered_voters"] = 1
+    stats = compute_stats(results, ballots, voters, election_id=1)
+    assert stats["turnout_bps"] == 30000
+
+
+def test_audit_results_registered_voters_check():
+    results, ballots, voters = _audit_fixture()
+    results["registered_voters"] = 5
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["checks"]["registered_voters_match"] is True
+    assert report["valid"] is True
+    results["registered_voters"] = 4
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert report["checks"]["registered_voters_match"] is False
+    assert report["valid"] is False
+
+
+def test_audit_results_without_registered_voters_skips_check():
+    results, ballots, voters = _audit_fixture()
+    assert "registered_voters" not in results
+    report = audit_results(results, ballots, voters, election_id=1)
+    assert "registered_voters_match" not in report["checks"]
+    assert report["valid"] is True
+
+
+def test_cli_stats(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results, ballots, voters = _audit_fixture()
+    results["registered_voters"] = 5
+    results_file = tmp_path / "results.json"
+    ballots_file = tmp_path / "ballots.json"
+    voters_file = tmp_path / "voters.json"
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    ballots_file.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+    save_voter_set(str(voters_file), voters)
+    run = _run_cli(
+        "stats", "--results", str(results_file), "--ballots", str(ballots_file),
+        "--voters", str(voters_file), "--election-id", "1", cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    stats = json.loads(run.stdout)
+    assert stats["turnout_bps"] == 6000
+    assert stats["leader"] == 0
+    assert stats["margin"] == 1
 
 
 def test_compute_attestation_hash_matches_on_chain():
