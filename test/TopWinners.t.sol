@@ -236,6 +236,41 @@ contract TopWinnersTest is Test {
         assertEq(winners[0], winner);
     }
 
+    function test_topWinnersTopOneAlwaysMatchesLeaderOf() public {
+        // Approval: Red 2, Blue 1, Green 2 — leader Red with 2, margin 0.
+        uint256 approval = _createApprovalElection();
+        voting.castApprovalVote(approval, nullifier1, 5, proofA, proofB, proofC);
+        voting.castApprovalVote(approval, nullifier2, 6, proofA, proofB, proofC);
+        voting.castApprovalVote(approval, nullifier3, 1, proofA, proofB, proofC);
+        (uint256 approvalLeader, uint256 approvalVotes,,) = voting.leaderOf(approval);
+        (uint256[] memory approvalWinners, uint256[] memory approvalTopVotes) = voting.topWinners(approval, 1);
+        assertEq(approvalWinners[0], approvalLeader);
+        assertEq(approvalTopVotes[0], approvalVotes);
+
+        // Ranked: Borda tallies Red 3, Blue 1, Green 2 — leader Red.
+        uint256 ranked = _createRankedElection();
+        voting.castRankedVote(ranked, _nullifier(0xB001, ranked), _ranking(2, 0, 1), proofA, proofB, proofC);
+        voting.castRankedVote(ranked, _nullifier(0xB002, ranked), _ranking(0, 1, 2), proofA, proofB, proofC);
+        (uint256 rankedLeader, uint256 rankedVotes,,) = voting.leaderOf(ranked);
+        (uint256[] memory rankedWinners, uint256[] memory rankedTopVotes) = voting.topWinners(ranked, 1);
+        assertEq(rankedWinners[0], rankedLeader);
+        assertEq(rankedTopVotes[0], rankedVotes);
+
+        // Single: Red 2, Blue 1 — leader Red.
+        uint256 single = _createSingleElection();
+        voting.castVote(single, _nullifier(0xB001, single), 0, proofA, proofB, proofC);
+        voting.castVote(single, _nullifier(0xB002, single), 1, proofA, proofB, proofC);
+        (uint256 singleLeader, uint256 singleVotes,,) = voting.leaderOf(single);
+        (uint256[] memory singleWinners, uint256[] memory singleTopVotes) = voting.topWinners(single, 1);
+        assertEq(singleWinners[0], singleLeader);
+        assertEq(singleTopVotes[0], singleVotes);
+    }
+
+    /// @notice Nullifier for a voter secret in an election other than 1.
+    function _nullifier(uint256 nullifierSecret, uint256 electionId) internal pure returns (bytes32) {
+        return Identity.computeNullifier(nullifierSecret, electionId);
+    }
+
     function test_topWinnersRejectsZeroK() public {
         uint256 id = _createApprovalElection();
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidTopK.selector, 0));
