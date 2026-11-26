@@ -122,6 +122,78 @@ contract TopWinnersTest is Test {
         assertEq(votes[1], 3);
     }
 
+    function _createRankedElection() internal returns (uint256) {
+        return voting.createRankedElection(
+            "Best Mars Rover",
+            _choices3(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
+        );
+    }
+
+    function _ranking(uint256 a, uint256 b, uint256 c) internal pure returns (uint256[] memory ranking) {
+        ranking = new uint256[](3);
+        ranking[0] = a;
+        ranking[1] = b;
+        ranking[2] = c;
+    }
+
+    /// @notice A fresh voting contract whose voter root is over
+    ///   weighted leaves (voter 1 weight 3, voter 2 weight 2,
+    ///   voter 3 weight 1), so weighted ballots can be cast without
+    ///   disturbing the plain three-voter setup. Its first election
+    ///   is id 1, so the shared nullifiers work unchanged.
+    function _weightedVoting() internal returns (ZkVoting weightedVoting, bytes32 weightedRoot) {
+        NullifierRegistry weightedNullifiers = new NullifierRegistry();
+        weightedVoting = new ZkVoting(verifier, weightedNullifiers);
+        weightedNullifiers.transferOwnership(address(weightedVoting));
+        bytes32[] memory leaves = new bytes32[](3);
+        leaves[0] = Identity.computeWeightedLeaf(Identity.computeCommitment(0xA11CE, 0xB001), 3);
+        leaves[1] = Identity.computeWeightedLeaf(Identity.computeCommitment(0xB0B5, 0xB002), 2);
+        leaves[2] = Identity.computeWeightedLeaf(Identity.computeCommitment(0xCAFE, 0xB003), 1);
+        weightedRoot = Merkle.computeRoot(leaves);
+    }
+
+    function test_topWinnersRanksBordaScoresInRankedElections() public {
+        uint256 id = _createRankedElection();
+        // Voter 1 ranks Green > Red > Blue (Green 2, Red 1, Blue 0);
+        // voter 2 ranks Red > Blue > Green (Red 2, Blue 1, Green 0).
+        // Borda tallies: Red 3, Blue 1, Green 2.
+        voting.castRankedVote(id, nullifier1, _ranking(2, 0, 1), proofA, proofB, proofC);
+        voting.castRankedVote(id, nullifier2, _ranking(0, 1, 2), proofA, proofB, proofC);
+        (uint256[] memory winners, uint256[] memory votes) = voting.topWinners(id, 2);
+        assertEq(winners[0], 0);
+        assertEq(winners[1], 2);
+        assertEq(votes[0], 3);
+        assertEq(votes[1], 2);
+    }
+
+    function test_topWinnersRanksWeightedTalliesInWeightedElections() public {
+        (ZkVoting weightedVoting, bytes32 weightedRoot) = _weightedVoting();
+        uint256 id = weightedVoting.createWeightedElection(
+            "Best Mars Rover",
+            _choices3(),
+            weightedRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
+        );
+        // Two light voters back Red (2 + 1 = 3); the heavy voter
+        // backs Blue with weight 3 — a tie, so Red leads on order.
+        weightedVoting.castWeightedVote(id, nullifier2, 0, 2, proofA, proofB, proofC);
+        weightedVoting.castWeightedVote(id, nullifier3, 0, 1, proofA, proofB, proofC);
+        weightedVoting.castWeightedVote(id, nullifier1, 1, 3, proofA, proofB, proofC);
+        (uint256[] memory winners, uint256[] memory votes) = weightedVoting.topWinners(id, 2);
+        assertEq(winners[0], 0);
+        assertEq(winners[1], 1);
+        assertEq(votes[0], 3);
+        assertEq(votes[1], 3);
+    }
+
     function test_topWinnersRejectsZeroK() public {
         uint256 id = _createApprovalElection();
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidTopK.selector, 0));
