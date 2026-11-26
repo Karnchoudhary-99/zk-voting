@@ -1059,6 +1059,28 @@ contract ZkVoting is Ownable {
         return _nextElectionId - 1;
     }
 
+    /// @notice Election ids in creation order, paginated.
+    /// @dev Election ids are dense from 1 to `electionCount()` — an
+    ///   election is never deleted — so a page is just a slice of
+    ///   that range: `getElectionIds(0, electionCount())` lists every
+    ///   election. An offset at or past the end returns an empty
+    ///   array, and a limit that runs past the end is clamped to the
+    ///   elections that exist. The pagination keeps the call cheap
+    ///   for dashboards and operator scripts listing many elections:
+    ///   a full `getElection` per id is a separate call, so callers
+    ///   page the ids first and fetch details only for the ones they
+    ///   need. The offset is 0-based (`offset 0` starts at id 1).
+    function getElectionIds(uint256 offset, uint256 limit) external view returns (uint256[] memory ids) {
+        uint256 count = _nextElectionId - 1;
+        if (offset >= count) return new uint256[](0);
+        uint256 remaining = count - offset;
+        uint256 size = limit < remaining ? limit : remaining;
+        ids = new uint256[](size);
+        for (uint256 i = 0; i < size; ++i) {
+            ids[i] = offset + 1 + i;
+        }
+    }
+
     /// @notice Full details of one election.
     /// @dev The pinned verifier is not part of this tuple — read it
     ///   with `electionVerifier`. (Eleven return values overflow the

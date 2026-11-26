@@ -46,6 +46,9 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///   - voting modes: each election's on-chain mode always matches the
 ///     ghost mode — the mode is fixed at creation and never changes,
 ///     so a ballot can never be counted under the wrong rules.
+///   - election discovery: the paginated id listing is exactly the
+///     dense range `1 .. electionsCreated`, in creation order, with
+///     pages clamping at the end and an empty page past it.
 ///   - instant runoff: in every ranked election with ballots the IRV
 ///     winner is one of the election's choices, it takes at least one
 ///     and at most as many rounds as there are choices, and the stored
@@ -196,6 +199,28 @@ contract ZkVotingInvariantsTest is Test {
     /// @notice The on-chain election count matches the ghost count.
     function invariant_electionCountMatchesGhost() public view {
         assertEq(handler.voting().electionCount(), handler.electionsCreated(), "election count mismatch");
+    }
+
+    /// @notice The paginated id listing is exactly the dense range
+    ///   `1 .. electionsCreated`, in creation order — including its
+    ///   pages: a head page and a clamped tail page cover the same
+    ///   ids, and a page past the end is empty.
+    function invariant_electionIdsMatchGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        uint256[] memory listed = handler.voting().getElectionIds(0, elections);
+        assertEq(listed.length, elections, "listed count mismatch");
+        for (uint256 i = 0; i < elections; ++i) {
+            assertEq(listed[i], i + 1, "listed id mismatch");
+        }
+        uint256 half = elections / 2;
+        uint256[] memory head = handler.voting().getElectionIds(0, half);
+        assertEq(head.length, half, "head page length mismatch");
+        uint256[] memory tail = handler.voting().getElectionIds(half, elections);
+        assertEq(tail.length, elections - half, "tail page length mismatch");
+        for (uint256 i = 0; i < tail.length; ++i) {
+            assertEq(tail[i], half + 1 + i, "tail page id mismatch");
+        }
+        assertEq(handler.voting().getElectionIds(elections, 10).length, 0, "past-end page not empty");
     }
 
     /// @notice A cancelled election never finalizes and its tally stays frozen.
