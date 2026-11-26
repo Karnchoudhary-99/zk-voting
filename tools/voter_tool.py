@@ -36,6 +36,10 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py ballot-chain --ballots exports/election-1-ballots.json --election-id 1
     python3 tools/voter_tool.py simulate-election --voters 10 --choices 3 --seed 7 \\
         --voters-out sim-voters.json --ballots-out sim-ballots.json
+    python3 tools/voter_tool.py archive --results exports/election-1-results.json \\
+        --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json \\
+        --election-id 1 --out election-1-archive.json
+    python3 tools/voter_tool.py verify-archive --archive election-1-archive.json
 """
 
 from __future__ import annotations
@@ -78,6 +82,8 @@ __all__ = [
     "compute_ballot_chain_genesis",
     "compute_ballot_chain_step",
     "compute_ballot_chain",
+    "build_archive",
+    "verify_archive",
 ]
 
 #: Voting modes by name, in ``ZkVoting.VotingMode`` enum order.
@@ -1112,6 +1118,211 @@ def top_winners(
         "margin": None if next_votes is None else cutoff - next_votes,
         "tallies": tallies,
         "valid_ballots": recomputed["valid"],
+    }
+
+
+
+
+#: Format tag stamped on every election archive ``build_archive`` writes.
+ARCHIVE_FORMAT = "zk-voting-archive/1"
+
+
+def _canonical_json(value) -> bytes:
+    """One canonical encoding of a JSON value, for manifest hashing.
+
+    Sorted keys, no whitespace: the same archive content always hashes
+    to the same manifest, and any reordering or reformatting of the
+    file still verifies -- only a change to the *content* breaks it.
+    """
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+
+
+def _archive_manifest(election: dict, ballots: list[dict], commitments: list[str], weights=None) -> bytes:
+    """Manifest hash of an archive's content: keccak256 of the canonical JSON of the election export, the ballot list, the voter commitments and (weighted elections only) the voter weights."""
+    payload = {"ballots": ballots, "commitments": commitments, "election": election}
+    if weights is not None:
+        payload["weights"] = weights
+    return keccak256(_canonical_json(payload))
+
+
+def build_archive(results: dict, ballots: list[dict], voters: list[dict], election_id: int, mode: str = "single") -> dict:
+    """Bundle one election into a single self-contained archive file.
+
+    ``results`` is the JSON ``script/ExportResults.s.sol`` writes,
+    ``ballots`` the list collected from ``BallotCast`` events and
+    ``voters`` the authority's voter set -- the same triple
+    ``audit_results`` reads. The archive carries the election export,
+    the ballots and the voter *commitments* only: voter secrets and
+    nullifier secrets are never copied in, so the file is safe to
+    publish -- anyone holding it can re-verify the result from public
+    data alone, without the authority's private voter file.
+
+    In weighted mode the archive also carries the per-voter weights
+    (public data: the contract stores one weight per voter), because
+    the voter root there is built over weighted leaves. When the
+    export carries a ``mode`` field it is the on-chain truth, like in
+    ``audit_results``.
+
+    The ``manifest`` is a keccak256 hash of the canonical JSON of the
+    three parts, so a tampered archive -- a flipped tally, a dropped
+    ballot, a swapped commitment -- fails ``verify_archive`` even when
+    each part still looks well-formed on its own.
+    """
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    commitments = []
+    for voter in voters:
+        commitment = voter.get("commitment")
+        if not (isinstance(commitment, str) and commitment.startswith("0x") and len(commitment) == 66):
+            raise ValueError("each voter needs a 32-byte hex 'commitment'")
+        commitments.append(commitment)
+    weights = None
+    if mode == "weighted":
+        weights = []
+        for voter in voters:
+            weight = voter.get("weight")
+            if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
+                raise ValueError("weighted archives need a positive integer 'weight' per voter")
+            weights.append(weight)
+    archive = {
+        "format": ARCHIVE_FORMAT,
+        "election": results,
+        "ballots": ballots,
+        "commitments": commitments,
+    }
+    if weights is not None:
+        archive["weights"] = weights
+    archive["manifest"] = "0x" + _archive_manifest(results, ballots, commitments, weights).hex()
+    return archive
+
+
+def verify_archive(archive: dict, election_id: int | None = None) -> dict:
+    """Verify a self-contained election archive from public data alone.
+
+    Recomputes everything ``audit_results`` checks except the one
+    check that needs private data: whether every ballot's nullifier
+    derives from a registered voter's nullifier secret. That check
+    stays with ``audit-results`` and the authority's voter set --
+    nullifier secrets never enter an archive, so a phantom vote (a
+    ballot from outside the voter set) is the one thing an archive
+    cannot catch. Everything else is re-derived here: the manifest
+    hash, the tallies / total / winner from the ballots, the voter
+    root from the commitments (weighted leaves in weighted mode),
+    the attestation hash and the ballot-chain head when the export
+    anchors them, the quorum and the registered-voter count when the
+    export declares them.
+
+    Checks, each reported by name in ``checks``:
+
+    * ``format_matches`` -- the archive is the format this tool writes;
+    * ``manifest_matches`` -- no part of the archive was altered after
+      it was built;
+    * ``tallies_match`` / ``total_matches`` / ``winner_matches`` --
+      the export's result recomputes from the ballots (ties go to the
+      earliest choice, like ``ZkVoting.finalize``);
+    * ``finalized`` -- the election was finalized and not cancelled;
+    * ``no_duplicate_nullifiers`` / ``no_invalid_choices`` -- the
+      ballot list itself is clean;
+    * ``voter_root_matches`` -- the export's root is the Merkle root
+      of the archived commitments;
+    * ``attestation_matches`` / ``ballot_chain_matches`` -- when the
+      export anchors them, the recomputed hashes match;
+    * ``quorum_met`` / ``registered_voters_match`` -- when the export
+      declares them, the recomputed total / commitment count agrees.
+
+    ``valid`` is True only when every check passes.
+    """
+    election = archive.get("election")
+    if not isinstance(election, dict):
+        raise ValueError("archive needs an 'election' object")
+    if election_id is None:
+        election_id = election.get("election_id")
+    if not isinstance(election_id, int) or isinstance(election_id, bool):
+        raise ValueError("archive needs an integer election id")
+    mode = "single"
+    exported_mode = election.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    ballots = archive.get("ballots")
+    commitments = archive.get("commitments")
+    if not isinstance(ballots, list) or not isinstance(commitments, list):
+        raise ValueError("archive needs 'ballots' and 'commitments' lists")
+    weights = archive.get("weights")
+    if mode == "weighted" and not isinstance(weights, list):
+        weights = None
+
+    checks = {"format_matches": archive.get("format") == ARCHIVE_FORMAT}
+    try:
+        checks["manifest_matches"] = archive.get("manifest") == "0x" + _archive_manifest(
+            election, ballots, commitments, weights
+        ).hex()
+    except (ValueError, TypeError, AttributeError):
+        checks["manifest_matches"] = False
+    choice_count = len(election.get("choices", []))
+    try:
+        recomputed = audit_ballots(ballots, choice_count, mode=mode)
+    except (ValueError, TypeError, KeyError):
+        recomputed = {"tallies": [], "total_votes": -1, "winning_choice": -1,
+                      "duplicate_nullifiers": True, "invalid_choices": True, "valid": False}
+    checks["tallies_match"] = recomputed["tallies"] == list(election.get("tallies", []))
+    checks["total_matches"] = recomputed["total_votes"] == election.get("total_votes")
+    checks["winner_matches"] = recomputed["winning_choice"] == election.get("winning_choice")
+    checks["finalized"] = bool(election.get("finalized")) and not bool(election.get("cancelled"))
+    checks["no_duplicate_nullifiers"] = not recomputed["duplicate_nullifiers"]
+    checks["no_invalid_choices"] = not recomputed["invalid_choices"]
+    try:
+        if mode == "weighted" and weights is not None and len(weights) == len(commitments):
+            leaves = [
+                compute_weighted_leaf(bytes.fromhex(c[2:]), w)
+                for c, w in zip(commitments, weights)
+            ]
+        else:
+            leaves = [bytes.fromhex(c[2:]) for c in commitments]
+        expected_root = merkle_root(leaves)
+    except (ValueError, TypeError, AttributeError):
+        expected_root = None
+    try:
+        exported_root = bytes.fromhex(election["voter_root"][2:])
+    except (KeyError, ValueError, IndexError, AttributeError, TypeError):
+        exported_root = None
+    checks["voter_root_matches"] = exported_root is not None and exported_root == expected_root
+    attestation = election.get("attestation")
+    if isinstance(attestation, str) and attestation.startswith("0x"):
+        try:
+            anchored = bytes.fromhex(attestation[2:])
+            if anchored != bytes(32):
+                recomputed_hash = compute_attestation_hash(
+                    election_id,
+                    mode,
+                    exported_root,
+                    list(election.get("tallies", [])),
+                    election.get("total_votes", 0),
+                    election.get("winning_choice", 0),
+                    election.get("quorum", 0),
+                )
+                checks["attestation_matches"] = anchored == recomputed_hash
+        except (ValueError, TypeError):
+            checks["attestation_matches"] = False
+    chain_head = election.get("ballot_chain_head")
+    if isinstance(chain_head, str) and chain_head.startswith("0x"):
+        try:
+            anchored_head = bytes.fromhex(chain_head[2:])
+            if anchored_head != bytes(32):
+                checks["ballot_chain_matches"] = anchored_head == compute_ballot_chain(ballots, election_id, mode)
+        except (ValueError, TypeError):
+            checks["ballot_chain_matches"] = False
+    if "quorum" in election:
+        checks["quorum_met"] = recomputed["total_votes"] >= election["quorum"]
+    if "registered_voters" in election:
+        checks["registered_voters_match"] = election["registered_voters"] == len(commitments)
+    return {
+        "format": archive.get("format"),
+        "election_id": election_id,
+        "mode": mode,
+        "checks": checks,
+        "recomputed": recomputed,
+        "valid": all(checks.values()),
     }
 
 
