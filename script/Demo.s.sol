@@ -86,6 +86,12 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      window is open. Once the window passes, the election
 ///      finalizes 1-1 with Red winning the tie — the same delay
 ///      `script/SetChallengePeriod.s.sol` sets for an operator.
+///   18. turnout stats: an eleventh election declares its 3-voter
+///      set with `setRegisteredVoterCount`, two voters cast (Red
+///      and Blue), and the election finalizes 1-1 with Red winning
+///      the tie. `turnoutOf` reports 2 of 3 (6666 bps) and
+///      `leaderOf` reports Red ahead by 0 — the same stats
+///      `tools/voter_tool.py stats` prints from the export.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -100,6 +106,7 @@ contract Demo is Script {
     uint256 internal constant PAUSE_ELECTION_ID = 8;
     uint256 internal constant CLONE_ELECTION_ID = 9;
     uint256 internal constant CHALLENGE_ELECTION_ID = 10;
+    uint256 internal constant STATS_ELECTION_ID = 11;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -230,6 +237,10 @@ contract Demo is Script {
         // Challenge window: a tenth election finalizes only after its
         // 1-day cooling-off delay has passed.
         _challengeDemo(voting, nullifiers, voterRoot);
+
+        // Turnout stats: an eleventh election declares its voter
+        // count, runs two ballots, and reports turnout + leader.
+        _turnoutDemo(voting, nullifiers, voterRoot);
 
         vm.stopBroadcast();
     }
@@ -756,6 +767,74 @@ contract Demo is Script {
         console.log("challenge winner:      ", winner);
         console.log("challenge finalized:   ", finalized);
         require(winner == 0, "demo: challenge winner should be Red on the 1-1 tie");
+    }
+
+    /// @notice Turnout-stats half of the demo, split out like the
+    ///   other steps: an eleventh election declares the 3-voter set
+    ///   with `setRegisteredVoterCount`, two voters cast (Red and
+    ///   Blue), and the election finalizes 1-1 with Red winning the
+    ///   tie. `turnoutOf` reports 2 of 3 voters (6666 bps — the
+    ///   basis points round down from 66.67%) and `leaderOf` reports
+    ///   Red ahead by a 0 margin, the same stats the off-chain
+    ///   `stats` command prints from the export.
+    function _turnoutDemo(ZkVoting voting, NullifierRegistry nullifiers, bytes32 voterRoot) internal {
+        string[] memory statsChoices = new string[](2);
+        statsChoices[0] = "Red Rover";
+        statsChoices[1] = "Blue Rover";
+        uint256 statsId = voting.createElection(
+            "Best Mars Rover - turnout stats",
+            statsChoices,
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        console.log("stats election:       ", statsId);
+        require(statsId == STATS_ELECTION_ID, "demo: stats election id drifted");
+
+        voting.setRegisteredVoterCount(statsId, 3);
+        require(voting.registeredVoterCountOf(statsId) == 3, "demo: registered-voter count was not set");
+        console.log("registered voters:    3");
+
+        vm.warp(block.timestamp + 1 hours);
+        bytes32 statsNullifier1 = Identity.computeNullifier(0xB001, STATS_ELECTION_ID);
+        voting.castVote(STATS_ELECTION_ID, statsNullifier1, 0, proofA, proofB, proofC);
+        bytes32 statsNullifier2 = Identity.computeNullifier(0xB002, STATS_ELECTION_ID);
+        voting.castVote(STATS_ELECTION_ID, statsNullifier2, 1, proofA, proofB, proofC);
+        console.log("stats ballots:        ", nullifiers.spentCount(STATS_ELECTION_ID));
+
+        _turnoutFinalize(voting);
+    }
+
+    /// @notice Turnout-stats finalize half, split out like the other
+    ///   steps: the live check and the finalize check in one function
+    ///   overflow the EVM stack (the same 16-slot limit behind the
+    ///   `getElection` note in ZkVoting).
+    function _turnoutFinalize(ZkVoting voting) internal {
+        // Live stats mid-election: 2 of 3 voters, Red leading 1-1 on
+        // the tie (earliest choice) with a 0 margin.
+        (uint256 liveTotal, uint256 liveRegistered, uint256 liveBps) = voting.turnoutOf(STATS_ELECTION_ID);
+        require(liveTotal == 2 && liveRegistered == 3 && liveBps == 6666, "demo: live turnout drifted");
+        (uint256 liveLeader, uint256 liveLeaderVotes, uint256 liveRunnerUp, uint256 liveMargin) =
+            voting.leaderOf(STATS_ELECTION_ID);
+        require(
+            liveLeader == 0 && liveLeaderVotes == 1 && liveRunnerUp == 1 && liveMargin == 0, "demo: live leader drifted"
+        );
+        console.log("live turnout (bps):   ", liveBps);
+        console.log("live leader margin:   ", liveMargin);
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(STATS_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) = voting.results(STATS_ELECTION_ID);
+        console.log("stats tally Red:      ", tallies[0]);
+        console.log("stats tally Blue:     ", tallies[1]);
+        console.log("stats total:          ", total);
+        console.log("stats winner:         ", winner);
+        console.log("stats finalized:      ", finalized);
+        require(winner == 0, "demo: stats winner should be Red on the 1-1 tie");
+        (uint256 finalTotal,, uint256 finalBps) = voting.turnoutOf(STATS_ELECTION_ID);
+        require(finalTotal == 2 && finalBps == 6666, "demo: final turnout drifted");
     }
 
     /// @notice One row of the discovery listing: id, title, mode,
