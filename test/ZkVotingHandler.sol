@@ -88,6 +88,13 @@ contract ZkVotingHandler is Test {
     mapping(uint256 => uint256) public ghostTotalWeight;
     /// @notice electionId => minimum-turnout quorum (ghost copy, 0 = none).
     mapping(uint256 => uint256) public ghostQuorum;
+    /// @notice electionId => challenge period in seconds (ghost copy,
+    ///   0 = no delay). Set before the window opens, frozen after.
+    mapping(uint256 => uint256) public ghostChallengePeriod;
+    /// @notice electionId => block.timestamp when the election was
+    ///   finalized (ghost copy). The challenge-window invariant checks
+    ///   finalization waited out `votingEnd + challengePeriod`.
+    mapping(uint256 => uint256) public ghostFinalizedAt;
     /// @notice electionId => voter root (ghost copy). Set at creation
     ///   and updated by every legal `setElectionVoterRoot` fix, so the
     ///   invariant can catch a root the contract changed without a fix.
@@ -115,6 +122,9 @@ contract ZkVotingHandler is Test {
     ///   below keep the snapshot in step when the clone itself is
     ///   the one changed.
     mapping(uint256 => uint256) public cloneQuorumSnapshot;
+    /// @notice electionId => the source's challenge period at clone
+    ///   time (same snapshot semantics as `cloneQuorumSnapshot`).
+    mapping(uint256 => uint256) public cloneChallengeSnapshot;
     /// @notice electionId => the source's voter root at clone time
     ///   (same snapshot semantics as `cloneQuorumSnapshot`).
     mapping(uint256 => bytes32) public cloneRootSnapshot;
@@ -504,18 +514,21 @@ contract ZkVotingHandler is Test {
     }
 
     /// @notice Finalize an election whose window has ended (no-op otherwise).
-    /// @dev Also a no-op while turnout is below the election's quorum:
-    ///   finalize reverts then, and the fuzz must extend the window
-    ///   (or cancel) instead of finalizing.
+    /// @dev Also a no-op while turnout is below the election's quorum,
+    ///   and while the challenge window is still open: finalize
+    ///   reverts then, and the fuzz must warp past the window (or
+    ///   cancel) instead of finalizing.
     function finalizeElection(uint256 seed) public {
         if (electionsCreated == 0) return;
         uint256 electionId = 1 + (seed % electionsCreated);
         if (ghostFinalized[electionId]) return;
         if (ghostCancelled[electionId]) return;
         if (block.timestamp < electionVotingEnd[electionId]) return;
+        if (block.timestamp < electionVotingEnd[electionId] + ghostChallengePeriod[electionId]) return;
         if (ghostTotalVotes[electionId] < ghostQuorum[electionId]) return;
         voting.finalize(electionId);
         ghostFinalized[electionId] = true;
+        ghostFinalizedAt[electionId] = block.timestamp;
         uint256 choiceCount = ghostChoiceCount[electionId];
         for (uint256 c = 0; c < choiceCount; ++c) {
             ghostFinalTallies[electionId][c] = ghostTallies[electionId][c];
@@ -626,6 +639,28 @@ contract ZkVotingHandler is Test {
         }
     }
 
+    /// @notice Set one not-yet-open election's challenge period (0-2 days).
+    /// @dev No-op unless the election exists and voting has not
+    ///   started yet — the contract freezes the period once ballots
+    ///   can be cast. The ghost period follows every legal change.
+    function setChallengePeriod(uint256 seed, uint256 periodSeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (seed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (block.timestamp >= electionVotingStart[electionId]) return;
+        uint256 period = periodSeed % (2 days + 1);
+        voting.setChallengePeriod(electionId, period);
+        ghostChallengePeriod[electionId] = period;
+        // A clone's snapshot follows its own legal changes, so the
+        // clone invariant keeps comparing against what the clone
+        // should hold now — not what it was born with.
+        if (cloneSourceOf[electionId] != 0) cloneChallengeSnapshot[electionId] = period;
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
     /// @notice Swap one not-yet-open election's pinned verifier.
     /// @dev No-op unless the election exists and voting has not
     ///   started yet — the contract freezes the pin once ballots
@@ -687,8 +722,9 @@ contract ZkVotingHandler is Test {
 
     /// @notice Clone one existing election into a fresh election.
     /// @dev No-op unless an election exists. The clone copies the
-    ///   source's choices, voter root, pinned verifier, mode and
-    ///   quorum; the ghost seeds the clone's state from the source
+    ///   source's choices, voter root, pinned verifier, mode, quorum
+    ///   and challenge period; the ghost seeds the clone's state from
+    ///   the source
     ///   (voter snapshot and leaves, so the root invariant still
     ///   recomputes from the same leaves) and records the clone's
     ///   source for the clone invariant. The clone opens immediately
@@ -716,6 +752,7 @@ contract ZkVotingHandler is Test {
         ghostUsesVerifierB[cloneId] = ghostUsesVerifierB[sourceId];
         ghostElectionVerifier[cloneId] = ghostElectionVerifier[sourceId];
         ghostQuorum[cloneId] = ghostQuorum[sourceId];
+        ghostChallengePeriod[cloneId] = ghostChallengePeriod[sourceId];
         ghostVoterRoot[cloneId] = ghostVoterRoot[sourceId];
         ghostBallotChainHead[cloneId] = voting.computeBallotChainGenesis(cloneId);
         // Snapshots of the source's config at clone time — the
@@ -723,6 +760,7 @@ contract ZkVotingHandler is Test {
         // source's live values, because either election may change
         // its own quorum/root/verifier afterwards.
         cloneQuorumSnapshot[cloneId] = ghostQuorum[sourceId];
+        cloneChallengeSnapshot[cloneId] = ghostChallengePeriod[sourceId];
         cloneRootSnapshot[cloneId] = ghostVoterRoot[sourceId];
         cloneVerifierSnapshot[cloneId] = ghostElectionVerifier[sourceId];
         unchecked {

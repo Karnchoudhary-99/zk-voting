@@ -30,6 +30,7 @@ a counter.
 - [x] Emergency pause (pause/unpause halts ballot casting contract-wide; lifecycle ops keep working; fuzz + demo)
 - [x] Election cloning (cloneElection copies config into a fresh election with a new window; fuzz + demo step 15 + operator script)
 - [x] Election discovery (paginated `getElectionIds` + `ListElections` operator script + demo step 16)
+- [x] Finalize challenge window (setChallengePeriod, finalize gate, clone copy, fuzz + demo step 17 + operator script)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) and re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -126,7 +127,15 @@ ghost pin.
   while turnout is short, so the authority extends the window to
   collect more ballots — or cancels. The quorum is frozen once
   voting opens, like the pinned verifier; read it with `quorumOf`
-  and `quorumMet`. The authority can also halt ballot casting
+  and `quorumMet`. An election may also carry a challenge period
+  (`setChallengePeriod`, owner-only, before voting opens, 0 = no
+  delay): `finalize` reverts while the cooling-off window is open
+  (`ChallengeWindowOpen`, with the earliest finalize time), so
+  auditors get time to check the ballots and the tally against the
+  chain — and the authority can cancel a compromised election before
+  its result becomes immutable. The period is frozen once voting
+  opens, capped at 365 days, and read with `challengePeriodOf` and
+  `finalizeAt`. The authority can also halt ballot casting
   across every election at once (`pause`, owner-only): all four cast
   functions revert (`VotingIsPaused`) while paused, and no ballot is
   accepted anywhere — the emergency brake for a verifier bug, a bad
@@ -137,7 +146,8 @@ ghost pin.
   real time, so extend any window the pause cut short). Read the
   flag with `paused`. A finished (or cancelled) election can be
   re-run with `cloneElection` (owner-only): it copies the source's
-  choices, voter root, pinned verifier, mode and quorum into a fresh
+  choices, voter root, pinned verifier, mode, quorum and challenge
+  period into a fresh
   election with a new title and window — the clone starts empty, so
   the re-run never inherits the source's votes, and voters who voted
   in the source can vote again (nullifiers are per-election). See
@@ -432,7 +442,7 @@ already does, via `total_matches`).
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 20 invariants, 256 runs x depth 100,
+  elections, ballots): 22 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -454,12 +464,15 @@ already does, via `total_matches`).
   18th pins the on-chain pause flag to the ghost flag the handler
   flips, a 19th pins every clone's configuration to what its
   source held at clone time — so a re-run always starts from exactly
-  the same rules as the election it was cloned from — and a 20th
-  pins the paginated id listing to the dense range
-  `1 .. electionsCreated`, in creation order, pages included.
+  the same rules as the election it was cloned from — a 20th pins
+  the paginated id listing to the dense range
+  `1 .. electionsCreated`, in creation order, pages included, a 21st
+  pins every election's challenge period to its ghost period, and a
+  22nd pins every finalized election to its challenge window: it was
+  only finalized at or after `votingEnd + challengePeriod`.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 16,076 bytes runtime), full-system
-  deployment at 5,138,334 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 16,806 bytes runtime), full-system
+  deployment at 5,284,777 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
@@ -530,13 +543,13 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-237 Foundry tests green: identity scheme (11), voter registry (13),
+251 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (47),
 approval voting (15), ranked voting (16), instant runoff (9), weighted voting (18),
 voter-root fix (8), results attestation (12), ballot chain (11), export results (1),
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
-election discovery (7),
-system invariants (20, stateful fuzz:
+election discovery (7), challenge window (12),
+system invariants (22, stateful fuzz:
 256 runs x depth 100); plus 79 pytest tests for the Python tooling.
 
 ## License

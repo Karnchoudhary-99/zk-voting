@@ -126,6 +126,22 @@ never be met: dry-run the turnout first with
 --choices <c> --turnout <expected> --quorum <q> ...`, which exits
 non-zero when the simulated turnout falls short.
 
+If the result should wait for an audit before it becomes final,
+set a challenge period now with `setChallengePeriod(electionId,
+seconds)` — owner-only, only before the voting window opens, `0`
+means no delay, max 365 days. While the window is open (from
+`votingEnd` until `votingEnd + challengePeriod`), `finalize`
+reverts with `ChallengeWindowOpen`; the delay is cooling-off time
+for auditors to check the ballots and the tally against the chain,
+and the recovery for a bad tally found in it is `cancelElection`
+(step 5), not an early finalize. Read the earliest finalize time
+with `finalizeAt(electionId)`:
+
+```sh
+ELECTION_ID=<id> CHALLENGE_PERIOD=86400 \
+  ZKVOTING=0x... forge script script/SetChallengePeriod.s.sol
+```
+
 ## 4. Voting opens
 
 Voters cast ballots with `castVote(electionId, nullifier, choice,
@@ -208,7 +224,12 @@ After `votingEnd`, call `finalize(electionId)`, then read
 go to the earliest-listed choice. If the election has a quorum and
 turnout fell short, `finalize` reverts with `QuorumNotMet` — check
 `quorumMet(electionId)` first; extend the window for more ballots
-(step 5) or cancel the election if the bar cannot be met.
+(step 5) or cancel the election if the bar cannot be met. If the
+election has a challenge period, `finalize` also reverts with
+`ChallengeWindowOpen` until `votingEnd + challengePeriod` — check
+`finalizeAt(electionId)` first; the window is audit time, and a bad
+tally found in it is handled by cancelling the election, not by
+finalizing early.
 
 Once finalized, anchor the result on-chain before publishing it:
 
@@ -272,8 +293,8 @@ over bare commitments fails the audit, exactly as it should.
 
 A finished or cancelled election can be re-run without retyping
 its configuration: `cloneElection` copies the source's choices,
-voter root, pinned verifier, mode and quorum into a fresh election
-with a new title and window. The clone starts empty — zero tallies,
+voter root, pinned verifier, mode, quorum and challenge period into
+a fresh election with a new title and window. The clone starts empty — zero tallies,
 no ballots, its own ballot-chain genesis — so the re-run never
 inherits the source's votes, and voters who voted in the source can
 vote again (nullifiers are per-election). The source is untouched:
@@ -284,7 +305,8 @@ SOURCE_ID=1 TITLE="Best Mars Rover - rerun" \
   VOTING_START_HOURS=0 VOTING_DURATION_HOURS=24 \
   ZKVOTING=0x... forge script script/CloneElection.s.sol
 # -> prints the clone's id and its copied config; check the quorum,
-#    verifier and mode match the source before anyone votes in it.
+#    verifier, mode and challenge period match the source before
+#    anyone votes in it.
 ```
 
 Without `ZKVOTING` the script deploys a fresh system, runs a

@@ -41,6 +41,13 @@ jobs:
           ELECTION_ID=1 \
             VOTER_ROOT=0x94d55511e2cd01446dc134fc93c756e30ad45ca03e67b29b32fbcc9b5f5ae229 \
             forge script script/FixVoterRoot.s.sol
+      # Dry-run setting a challenge period (no deployment given, so
+      # the script stands up a fresh system and sets a 1-day period
+      # on its new election). ELECTION_ID is required env but
+      # ignored on this path.
+      - run: |
+          ELECTION_ID=1 CHALLENGE_PERIOD=86400 \
+            forge script script/SetChallengePeriod.s.sol
       # ExportResultsTest writes exports/election-1-*.json from a real
       # on-chain election; audit them with the same command an auditor
       # runs, so export/audit drift goes red here.
