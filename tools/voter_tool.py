@@ -1053,6 +1053,68 @@ def compute_stats(results: dict, ballots: list[dict], voters: list[dict], electi
     }
 
 
+def top_winners(
+    results: dict,
+    ballots: list[dict],
+    voters: list[dict],
+    election_id: int,
+    k: int,
+    mode: str = "single",
+) -> dict:
+    """Rank the top-k choices of one exported election, recomputed from its ballots.
+
+    ``results`` is the JSON ``script/ExportResults.s.sol`` writes,
+    ``ballots`` the list collected from ``BallotCast`` events and
+    ``voters`` the authority's voter set — the same triple
+    ``compute_stats`` reads. Nothing here trusts the export's
+    tallies: they are recomputed with ``audit_ballots``, so a
+    tampered export reports the ballots' ranking, not the export's.
+    ``k`` is the number of seats (1 = the winner, the choice count =
+    the full ranking); ties go to the earliest choice, like
+    ``ZkVoting.topWinners``. The tally kind is the election's own —
+    ballots in single/approval mode, Borda points in ranked mode,
+    weight in weighted mode.
+
+    Returned fields:
+
+    * ``winners`` — the top-k choices in rank order, each with
+      ``choice``, ``name`` and ``votes``;
+    * ``seats`` / ``cutoff_votes`` — k and the lowest winner's tally;
+    * ``next_votes`` / ``margin`` — the best non-winner's tally
+      (None when k covers every choice) and the gap over it, so a
+      close race for the last seat is visible;
+    * ``tallies`` / ``valid_ballots`` — the recomputed tallies and
+      whether the ballot list itself was clean.
+    """
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    choice_count = len(results["choices"])
+    if k < 1 or k > choice_count:
+        raise ValueError(f"seats must be between 1 and {choice_count}, got {k}")
+    recomputed = audit_ballots(ballots, choice_count, mode=mode)
+    tallies = recomputed["tallies"]
+    order = sorted(range(choice_count), key=lambda i: (-tallies[i], i))
+    winners = order[:k]
+    cutoff = tallies[winners[-1]]
+    next_votes = tallies[order[k]] if k < choice_count else None
+    return {
+        "election_id": election_id,
+        "title": results.get("title"),
+        "mode": mode,
+        "finalized": bool(results.get("finalized")),
+        "seats": k,
+        "winners": [
+            {"choice": i, "name": results["choices"][i], "votes": tallies[i]} for i in winners
+        ],
+        "cutoff_votes": cutoff,
+        "next_votes": next_votes,
+        "margin": None if next_votes is None else cutoff - next_votes,
+        "tallies": tallies,
+        "valid_ballots": recomputed["valid"],
+    }
+
+
 def simulate_election(
     voter_count: int,
     choice_count: int,
