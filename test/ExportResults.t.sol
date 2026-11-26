@@ -86,10 +86,17 @@ contract ExportResultsTest is Test {
             voterRoot,
             IVerifier(address(0)),
             block.timestamp,
-            block.timestamp,
-            block.timestamp + 1 hours
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
         );
 
+        // Declare the 5-voter fixture set before the window opens, so
+        // the export carries a real registered-voter count for the
+        // auditor's twelfth check (5 declared, 5 in the voter set).
+        voting.setRegisteredVoterCount(electionId, secrets.length);
+        assertEq(voting.registeredVoterCountOf(electionId), 5);
+
+        vm.warp(block.timestamp + 1 hours);
         // Three ballots: voters 0 and 2 for Red Rover, voter 1 for Blue Rover.
         uint256[] memory ballotChoices = new uint256[](3);
         ballotChoices[0] = 0;
@@ -124,6 +131,7 @@ contract ExportResultsTest is Test {
         assertEq(vm.parseJsonUint(readBack, ".total_votes"), 3);
         assertEq(vm.parseJsonUint(readBack, ".winning_choice"), 0);
         assertEq(vm.parseJsonUint(readBack, ".quorum"), 0);
+        assertEq(vm.parseJsonUint(readBack, ".registered_voters"), 5);
         assertTrue(vm.parseJsonBool(readBack, ".finalized"));
         assertFalse(vm.parseJsonBool(readBack, ".cancelled"));
         assertEq(vm.parseJsonUint(readBack, ".mode"), 0);

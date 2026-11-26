@@ -6,8 +6,9 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 /// @title ResultsJson — build election-results JSON from on-chain reads
 /// @notice Produces the exact JSON shape the off-chain auditor expects
 ///   (`tools/voter_tool.py audit-results`): election id, title, choices,
-///   voter root, tallies, total, winner, quorum, mode, attestation,
-///   ballot-chain head, finalized and cancelled flags.
+///   voter root, tallies, total, winner, quorum, registered-voter
+///   count, mode, attestation, ballot-chain head, finalized and
+///   cancelled flags.
 ///   The ballots file is built separately with `ballotsJson`, from the
 ///   nullifiers + choices the operator collected off `BallotCast`
 ///   events — ballots are events, not contract storage, so no contract
@@ -31,6 +32,11 @@ library ResultsJson {
     bytes16 internal constant HEX_ALPHABET = "0123456789abcdef";
 
     /// @notice JSON for one election, read live from `voting`.
+    /// @dev The export also carries the declared registered-voter
+    ///   count (`ZkVoting.registeredVoterCountOf`), so the auditor's
+    ///   twelfth check can compare it against the voter set it holds
+    ///   — a count that disagrees with the set is the signal the
+    ///   authority's declaration was wrong.
     function electionResultsJson(ZkVoting voting, uint256 electionId) internal view returns (string memory) {
         (
             string memory title,
@@ -59,8 +65,8 @@ library ResultsJson {
         return json;
     }
 
-    /// @notice Tail of the results JSON: total, winner, quorum, mode,
-    ///   attestation, flags.
+    /// @notice Tail of the results JSON: total, winner, quorum,
+    ///   registered-voter count, mode, attestation, flags.
     /// @dev Split out of `electionResultsJson`: building the whole
     ///   object in one function overflows the EVM stack (the same
     ///   16-slot limit behind the `getElection` note in ZkVoting).
@@ -83,6 +89,8 @@ library ResultsJson {
             _uintToString(winningChoice),
             ",\"quorum\":",
             _uintToString(voting.quorumOf(electionId)),
+            ",\"registered_voters\":",
+            _uintToString(voting.registeredVoterCountOf(electionId)),
             ",\"finalized\":",
             finalized ? "true" : "false",
             ",\"cancelled\":",
