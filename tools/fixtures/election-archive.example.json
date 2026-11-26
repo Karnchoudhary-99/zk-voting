@@ -1,0 +1,53 @@
+{
+  "format": "zk-voting-archive/1",
+  "election": {
+    "election_id": 7,
+    "title": "Archive example",
+    "choices": [
+      "Red Rover",
+      "Blue Rover",
+      "Green Rover"
+    ],
+    "voter_root": "0xc2996fa2167443c9e0331711c24bba716d6d124cc97b56e9c74d61adf420b5b7",
+    "tallies": [
+      1,
+      1,
+      2
+    ],
+    "total_votes": 4,
+    "winning_choice": 2,
+    "quorum": 2,
+    "registered_voters": 5,
+    "finalized": true,
+    "cancelled": false,
+    "mode": 0,
+    "attestation": "0xb3db31511d477d2bbd70943c9fda4e86bf052749960c85a1ceffd4d41c5c6349",
+    "ballot_chain_head": "0x7fb85bca50497ed2559d4d15c855b456515f1ca626f7cfbb25443cab5cd318ba"
+  },
+  "ballots": [
+    {
+      "nullifier": "0x09517ec083f51aab9978530f01c8b47c08bee25316850063300c6ceaf65fcbe7",
+      "choice": 0
+    },
+    {
+      "nullifier": "0x33320efdae08a1e2e41509d0cd8eeca6fde01d361018179a8518571a1e728186",
+      "choice": 2
+    },
+    {
+      "nullifier": "0x6aecdc6a25bb45fbd9a063453eabde3e2f2ca1944531ddba2e1d43d88bf3cb60",
+      "choice": 1
+    },
+    {
+      "nullifier": "0x6253b7e3bee9d01f788c2368f9b6bfdb914dd89f86771b7bb98ab64082e789ef",
+      "choice": 2
+    }
+  ],
+  "commitments": [
+    "0x6e940d9e4cb2c6a4d59262a2f72524b4966ab26f3d4042adfbd0be5c1e690518",
+    "0x380999699995821d328338749d97a20497860ed2db8c0289d3ac0d781dbdd192",
+    "0xf225e2ad86b6fe251d92af3547645a5b60c1d19c5cf476c862e240b6f67c6934",
+    "0x667b7925b7f2630e18c3e1dbaf15fef304030f6214e84b90cf6c01a0c5454434",
+    "0x35344134da0ba5bfb30a112e6e5709b738858f99b7b8fd1e5407be848ef0ba1f"
+  ],
+  "manifest": "0xb3a56317f13cc937f5c148e808895062d41f360c817064dc6ea891d72392b44b"
+}
