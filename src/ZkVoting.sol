@@ -61,6 +61,20 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   finalization lock-up by another name, and the cap keeps the
 ///   `votingEnd + challengePeriod` arithmetic overflow-free.
 ///
+///   Turnout is a headline stat, not a gate: the authority declares
+///   how many voters the root covers with `setRegisteredVoterCount`
+///   before the window opens, and `turnoutOf` reports ballots cast
+///   against that count in basis points. The count is the authority's
+///   word — the contract cannot count the root's leaves, a Merkle
+///   root is opaque — so an understated count reports over 100%
+///   rather than being silently capped: the overrun is the signal
+///   that the declared count disagrees with the ballots. `leaderOf`
+///   is the live leader with its margin over the runner-up (the
+///   pre-finalization leader `results` also reports, plus the gap),
+///   so dashboards can show a race without waiting for finalization.
+///   Both views are read-only and work before, during and after
+///   voting; neither changes the tally.
+///
 ///   The authority can also halt ballot casting across every election
 ///   at once with `pause` — the emergency brake for a verifier bug,
 ///   a bad circuit deployment, or a compromised operator key discovered
@@ -216,6 +230,14 @@ contract ZkVoting is Ownable {
         uint256 votingEnd;
         uint256 quorum;
         uint256 challengePeriod;
+        /// @notice How many voters the authority declares the voter
+        ///   root covers — the denominator of the turnout stat
+        ///   (`turnoutOf`). It is metadata, not a gate: the root is
+        ///   what admits a ballot, and the count never blocks voting
+        ///   or finalization. Set with `setRegisteredVoterCount`
+        ///   before the window opens (0 = undeclared, the default);
+        ///   frozen once voting opens, like the quorum.
+        uint256 registeredVoterCount;
         bool finalized;
         bool cancelled;
         uint256[] tallies;
@@ -274,6 +296,7 @@ contract ZkVoting is Ownable {
     event ElectionVoterRootUpdated(uint256 indexed electionId, bytes32 indexed newVoterRoot);
     event QuorumUpdated(uint256 indexed electionId, uint256 quorum);
     event ChallengePeriodUpdated(uint256 indexed electionId, uint256 challengePeriod);
+    event RegisteredVoterCountUpdated(uint256 indexed electionId, uint256 registeredVoterCount);
 
     error InvalidChoiceCount(uint256 count);
     error ZeroVoterRoot();
@@ -427,6 +450,10 @@ contract ZkVoting is Ownable {
         if (source.challengePeriod != 0) {
             _elections[electionId].challengePeriod = source.challengePeriod;
             emit ChallengePeriodUpdated(electionId, source.challengePeriod);
+        }
+        if (source.registeredVoterCount != 0) {
+            _elections[electionId].registeredVoterCount = source.registeredVoterCount;
+            emit RegisteredVoterCountUpdated(electionId, source.registeredVoterCount);
         }
         emit ElectionCloned(sourceId, electionId);
     }
@@ -978,6 +1005,89 @@ contract ZkVoting is Ownable {
         if (block.timestamp >= election.votingStart) revert VotingAlreadyOpen(electionId);
         election.quorum = quorum;
         emit QuorumUpdated(electionId, quorum);
+    }
+
+    /// @notice Declare how many voters one election's root covers.
+    /// @dev Only before `votingStart`: once ballots can be cast the
+    ///   count is frozen, like the quorum — a turnout denominator
+    ///   that moved mid-election would let the authority rewrite the
+    ///   headline stat after seeing the ballots. `0` means
+    ///   undeclared (the default) — setting it back to 0 clears the
+    ///   declaration. The count never gates voting or finalization:
+    ///   the voter root is the only admission check, so a wrong
+    ///   count can only misstate the turnout stat, never strand a
+    ///   ballot. The auditor's twelfth check compares the declared
+    ///   count against the voter set it holds.
+    function setRegisteredVoterCount(uint256 electionId, uint256 registeredVoterCount) external onlyOwner {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.finalized) revert AlreadyFinalized(electionId);
+        if (election.cancelled) revert AlreadyCancelled(electionId);
+        if (block.timestamp >= election.votingStart) revert VotingAlreadyOpen(electionId);
+        election.registeredVoterCount = registeredVoterCount;
+        emit RegisteredVoterCountUpdated(electionId, registeredVoterCount);
+    }
+
+    /// @notice One election's declared registered-voter count (0 = undeclared).
+    /// @dev The count is not part of `getElection`'s tuple — read it
+    ///   here. (Eleven return values overflow the EVM stack, so the
+    ///   count gets its own getter, like the pinned verifier.)
+    function registeredVoterCountOf(uint256 electionId) external view returns (uint256) {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        return election.registeredVoterCount;
+    }
+
+    /// @notice One election's turnout: ballots cast, declared
+    ///   registered voters, turnout in basis points.
+    /// @dev Basis points round down (`totalVotes * 10000 /
+    ///   registeredVoterCount`): 3 of 10 is 3000 (30.00%), 1 of 3
+    ///   is 3333. An undeclared count (0) reports 0 bps rather than
+    ///   reverting — there is no denominator to divide by, and a
+    ///   view that reverts on an undeclared election would break
+    ///   dashboards listing elections that never declared. A count
+    ///   understated below the ballots cast reports over 10000 bps:
+    ///   the overrun is honest, not capped — it is the signal that
+    ///   the declared count disagrees with the ballots. In ranked
+    ///   and approval elections `totalVotes` still counts ballots,
+    ///   not points or approvals, so turnout is comparable across
+    ///   modes. The tally kind does not matter here — only how many
+    ///   voters showed up.
+    function turnoutOf(uint256 electionId)
+        external
+        view
+        returns (uint256 totalVotes, uint256 registeredVoterCount, uint256 turnoutBps)
+    {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        totalVotes = election.totalVotes;
+        registeredVoterCount = election.registeredVoterCount;
+        turnoutBps = registeredVoterCount == 0 ? 0 : (totalVotes * 10000) / registeredVoterCount;
+    }
+
+    /// @notice One election's live leader, with its margin over the runner-up.
+    /// @dev The leader is the first choice with the highest tally
+    ///   (ties go to the earliest-listed choice, like `results`);
+    ///   the runner-up is the highest tally among the rest, so a
+    ///   two-way tie at the top reports a margin of 0. The margin is
+    ///   in tally units — ballots in single/approval mode, Borda
+    ///   points in ranked mode, weight in weighted mode — so it is
+    ///   only comparable within one election. Before any ballot the
+    ///   leader is choice 0 with 0 votes and a 0 margin; the view
+    ///   never reverts on an empty election, only on an unknown one.
+    function leaderOf(uint256 electionId)
+        external
+        view
+        returns (uint256 leader, uint256 leaderVotes, uint256 runnerUpVotes, uint256 margin)
+    {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        leader = _winningChoice(election);
+        leaderVotes = election.tallies[leader];
+        for (uint256 i = 0; i < election.tallies.length; ++i) {
+            if (i != leader && election.tallies[i] > runnerUpVotes) runnerUpVotes = election.tallies[i];
+        }
+        margin = leaderVotes - runnerUpVotes;
     }
 
     /// @notice The verifier pinned to one election.

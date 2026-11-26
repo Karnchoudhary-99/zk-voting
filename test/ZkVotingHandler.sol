@@ -91,6 +91,10 @@ contract ZkVotingHandler is Test {
     /// @notice electionId => challenge period in seconds (ghost copy,
     ///   0 = no delay). Set before the window opens, frozen after.
     mapping(uint256 => uint256) public ghostChallengePeriod;
+    /// @notice electionId => declared registered-voter count (ghost copy,
+    ///   0 = undeclared). The turnout invariant reads this together
+    ///   with the ghost total to recompute the expected basis points.
+    mapping(uint256 => uint256) public ghostRegisteredVoterCount;
     /// @notice electionId => block.timestamp when the election was
     ///   finalized (ghost copy). The challenge-window invariant checks
     ///   finalization waited out `votingEnd + challengePeriod`.
@@ -125,6 +129,9 @@ contract ZkVotingHandler is Test {
     /// @notice electionId => the source's challenge period at clone
     ///   time (same snapshot semantics as `cloneQuorumSnapshot`).
     mapping(uint256 => uint256) public cloneChallengeSnapshot;
+    /// @notice electionId => the source's registered-voter count at
+    ///   clone time (same snapshot semantics as `cloneQuorumSnapshot`).
+    mapping(uint256 => uint256) public cloneRegisteredCountSnapshot;
     /// @notice electionId => the source's voter root at clone time
     ///   (same snapshot semantics as `cloneQuorumSnapshot`).
     mapping(uint256 => bytes32) public cloneRootSnapshot;
@@ -316,6 +323,7 @@ contract ZkVotingHandler is Test {
         ghostUsesVerifierB[electionId] = useB;
         ghostElectionVerifier[electionId] = address(useB ? verifierB : verifier);
         ghostQuorum[electionId] = 0;
+        ghostRegisteredVoterCount[electionId] = 0;
         ghostVoterRoot[electionId] = root;
         ghostBallotChainHead[electionId] = voting.computeBallotChainGenesis(electionId);
         unchecked {
@@ -661,6 +669,32 @@ contract ZkVotingHandler is Test {
         }
     }
 
+    /// @notice Declare one not-yet-open election's registered-voter
+    ///   count (0-8 declared voters).
+    /// @dev No-op unless the election exists and voting has not
+    ///   started yet — the contract freezes the count once ballots
+    ///   can be cast. The ghost count follows every legal change.
+    ///   The range covers the 8-identity pool, so a campaign can
+    ///   declare fewer voters than ballots cast and exercise the
+    ///   over-100% turnout the contract reports honestly.
+    function setRegisteredVoterCount(uint256 seed, uint256 countSeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (seed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (block.timestamp >= electionVotingStart[electionId]) return;
+        uint256 count = countSeed % 9;
+        voting.setRegisteredVoterCount(electionId, count);
+        ghostRegisteredVoterCount[electionId] = count;
+        // A clone's snapshot follows its own legal changes, so the
+        // clone invariant keeps comparing against what the clone
+        // should hold now — not what it was born with.
+        if (cloneSourceOf[electionId] != 0) cloneRegisteredCountSnapshot[electionId] = count;
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
     /// @notice Swap one not-yet-open election's pinned verifier.
     /// @dev No-op unless the election exists and voting has not
     ///   started yet — the contract freezes the pin once ballots
@@ -753,6 +787,7 @@ contract ZkVotingHandler is Test {
         ghostElectionVerifier[cloneId] = ghostElectionVerifier[sourceId];
         ghostQuorum[cloneId] = ghostQuorum[sourceId];
         ghostChallengePeriod[cloneId] = ghostChallengePeriod[sourceId];
+        ghostRegisteredVoterCount[cloneId] = ghostRegisteredVoterCount[sourceId];
         ghostVoterRoot[cloneId] = ghostVoterRoot[sourceId];
         ghostBallotChainHead[cloneId] = voting.computeBallotChainGenesis(cloneId);
         // Snapshots of the source's config at clone time — the
@@ -761,6 +796,7 @@ contract ZkVotingHandler is Test {
         // its own quorum/root/verifier afterwards.
         cloneQuorumSnapshot[cloneId] = ghostQuorum[sourceId];
         cloneChallengeSnapshot[cloneId] = ghostChallengePeriod[sourceId];
+        cloneRegisteredCountSnapshot[cloneId] = ghostRegisteredVoterCount[sourceId];
         cloneRootSnapshot[cloneId] = ghostVoterRoot[sourceId];
         cloneVerifierSnapshot[cloneId] = ghostElectionVerifier[sourceId];
         unchecked {
