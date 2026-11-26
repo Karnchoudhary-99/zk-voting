@@ -143,6 +143,13 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   too — a single heavy voter can win the tally but cannot meet a
 ///   quorum on their own.
 ///
+///   Multi-winner: every mode above elects one winner, but a council
+///   or a shortlist needs the top k. `topWinners` ranks the top k
+///   choices by tally in any mode — approvals in approval elections,
+///   Borda scores in ranked ones, weight in weighted ones — with
+///   ties going to the earliest-listed choice, like the winner.
+///   It is a view, so it reads live tallies before finalization too.
+///
 ///   Time model: `registrationDeadline` is when registration for the
 ///   election closes, `votingStart`/`votingEnd` bound the ballot window,
 ///   and `finalize` may only run after `votingEnd`. The authority calls
@@ -347,6 +354,7 @@ contract ZkVoting is Ownable {
     error QuorumNotMet(uint256 electionId, uint256 totalVotes, uint256 quorum);
     error WrongVotingMode(uint256 electionId);
     error InvalidApprovals(uint256 approvals);
+    error InvalidTopK(uint256 k);
     error InvalidRanking();
     error ZeroWeight(uint256 electionId);
     error NoBallots(uint256 electionId);
@@ -1345,6 +1353,46 @@ contract ZkVoting is Ownable {
             if (i != leader && election.tallies[i] > runnerUpVotes) runnerUpVotes = election.tallies[i];
         }
         margin = leaderVotes - runnerUpVotes;
+    }
+
+    /// @notice The top-k choices by tally, in rank order, with their tallies.
+    /// @dev Multi-winner elections (a council, a shortlist) need more
+    ///   than the single winner `results` reports: the top k choices
+    ///   by tally, ties broken toward the earliest-listed choice,
+    ///   like `leaderOf`. The tally kind is the election's own —
+    ///   ballots in single/approval mode, Borda points in ranked
+    ///   mode, weight in weighted mode — so the ranking is only
+    ///   comparable within one election. `topWinners` with k = 1 is
+    ///   the winner; k equal to the choice count returns the full
+    ///   ranking. A view, so it never changes state and works before
+    ///   finalization too — a dashboard can watch the race live.
+    ///   `k` must be between 1 and the choice count (`InvalidTopK`).
+    function topWinners(uint256 electionId, uint256 k)
+        external
+        view
+        returns (uint256[] memory winners, uint256[] memory votes)
+    {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        uint256 n = election.tallies.length;
+        if (k == 0 || k > n) revert InvalidTopK(k);
+        winners = new uint256[](k);
+        votes = new uint256[](k);
+        // Selection sort: each pass picks the highest tally among the
+        // choices not yet picked (a strict `>` keeps the earliest
+        // choice on a tie), then marks it taken. The stored tallies
+        // never move — only the `taken` flags change.
+        bool[] memory taken = new bool[](n);
+        for (uint256 slot = 0; slot < k; ++slot) {
+            uint256 best = n;
+            for (uint256 i = 0; i < n; ++i) {
+                if (taken[i]) continue;
+                if (best == n || election.tallies[i] > election.tallies[best]) best = i;
+            }
+            taken[best] = true;
+            winners[slot] = best;
+            votes[slot] = election.tallies[best];
+        }
     }
 
     /// @notice The verifier pinned to one election.
