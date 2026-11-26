@@ -74,6 +74,12 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      clone finalizes 1-1 with Red winning the tie, and election
 ///      1's tally is untouched — the re-run never inherited its
 ///      source's votes.
+///   16. election discovery: the nine elections the demo created are
+///      listed back with `getElectionIds` — the full list, a clamped
+///      tail page, and an empty page past the end — and one row per
+///      election (title, mode, finalized, total votes) is printed,
+///      the same listing `script/ListElections.s.sol` prints for an
+///      operator against a deployed contract.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -212,6 +218,7 @@ contract Demo is Script {
         // Election cloning: the first election is re-run as a ninth
         // election with the same rules but a fresh tally.
         _cloneDemo(voting, nullifiers);
+        _discoveryDemo(voting);
 
         vm.stopBroadcast();
     }
@@ -652,6 +659,51 @@ contract Demo is Script {
         // And the source's result is untouched by the re-run.
         (, uint256 sourceTotal,,) = voting.results(ELECTION_ID);
         require(sourceTotal == 2, "demo: source tally changed after cloning");
+    }
+
+    /// @notice Election-discovery half of the demo, split out like
+    ///   the other steps: the nine elections created above are
+    ///   listed back with `getElectionIds` — the full list in
+    ///   creation order, a tail page clamped to the three elections
+    ///   that exist past offset 6, and an empty page past the end —
+    ///   and one row per election is printed, the same listing an
+    ///   operator gets from `script/ListElections.s.sol`.
+    function _discoveryDemo(ZkVoting voting) internal view {
+        uint256 count = voting.electionCount();
+        console.log("elections:           ", count);
+        require(count == CLONE_ELECTION_ID, "demo: election count drifted");
+        uint256[] memory ids = voting.getElectionIds(0, count);
+        require(ids.length == count, "demo: full listing is short");
+        for (uint256 i = 0; i < ids.length; ++i) {
+            require(ids[i] == i + 1, "demo: listed id drifted");
+        }
+        uint256[] memory tail = voting.getElectionIds(count - 3, 10);
+        require(tail.length == 3, "demo: tail page is short");
+        require(tail[0] == 7 && tail[1] == 8 && tail[2] == 9, "demo: tail page drifted");
+        require(voting.getElectionIds(count, 10).length == 0, "demo: past-end page is not empty");
+        for (uint256 i = 0; i < ids.length; ++i) {
+            _printElectionRow(voting, ids[i]);
+        }
+    }
+
+    /// @notice One row of the discovery listing: id, title, mode,
+    ///   finalized flag and total votes.
+    /// @dev Split out so `_discoveryDemo` never holds a full
+    ///   `getElection` tuple and the page loop together on the
+    ///   EVM stack.
+    function _printElectionRow(ZkVoting voting, uint256 electionId) internal view {
+        (string memory title,,,,,, bool finalized, bool cancelled,, uint256 total) = voting.getElection(electionId);
+        console.log("election:");
+        console.log(electionId);
+        console.log(title);
+        console.log("mode:");
+        console.log(uint8(voting.electionMode(electionId)));
+        console.log("finalized:");
+        console.log(finalized);
+        console.log("cancelled:");
+        console.log(cancelled);
+        console.log("total votes:");
+        console.log(total);
     }
 
     /// @notice The attestation hash recomputed from on-chain reads.
