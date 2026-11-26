@@ -35,7 +35,7 @@ a counter.
 - [x] Vote delegation (delegateVote, revokeDelegation, castDelegatedVote, fuzz + demo step 19 + tooling mirror)
 - [x] Multi-winner top-k (`topWinners` ranks the top k choices by tally in any mode, fuzz + tooling mirror + demo step 20)
 - [x] Election archive (one self-contained JSON file per election — export + ballots + voter commitments, manifest-sealed, verifiable offline from public data)
-- [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) and re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified) — public flip waits for the pace window (~2026-11-28)
+- [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md), re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified) and re-run 2026-11-26 (308 Foundry + 111 pytest green, 29 invariants, demo + audit + archive verified, docs/self-review.md) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
 
