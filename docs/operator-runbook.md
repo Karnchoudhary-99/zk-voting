@@ -295,6 +295,29 @@ new election afterwards: same sections 4–6 (voting, finalize,
 attest, publish) apply, and the audit runs against the clone's own
 export.
 
+## 8. List the elections
+
+Election ids are dense from 1 — nothing is ever deleted — so the
+operator lists them with `getElectionIds(offset, limit)` and fetches
+details only for the ids needed. `getElectionIds(0, electionCount())`
+lists every election; a limit that runs past the end is clamped, and
+an offset past the end returns an empty array.
+
+```sh
+ZKVOTING=0x... forge script script/ListElections.s.sol
+# -> one row per election: id, title, mode (0 single, 1 approval,
+#    2 ranked, 3 weighted), finalized/cancelled, total votes, winner
+#    and tallies. PAGE_SIZE=1 pages one id at a time.
+```
+
+Without `ZKVOTING` the script deploys a fresh system with two
+elections (single + approval) and lists those — a dry run of the
+listing itself. The listing is read-only: it changes no state, so
+it needs no broadcast and no key. Use it before creating a new
+election (check the next id and that no live election duplicates
+the one about to be created) and before an audit (list first, then
+export the election id you mean).
+
 ## Incidents
 
 | Situation | Response |

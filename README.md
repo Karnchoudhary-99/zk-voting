@@ -29,6 +29,7 @@ a counter.
 - [x] Pre-open voter-root fix (setElectionVoterRoot, operator script, fuzz + demo)
 - [x] Emergency pause (pause/unpause halts ballot casting contract-wide; lifecycle ops keep working; fuzz + demo)
 - [x] Election cloning (cloneElection copies config into a fresh election with a new window; fuzz + demo step 15 + operator script)
+- [x] Election discovery (paginated `getElectionIds` + `ListElections` operator script + demo step 16)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) and re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -140,7 +141,14 @@ ghost pin.
   election with a new title and window — the clone starts empty, so
   the re-run never inherits the source's votes, and voters who voted
   in the source can vote again (nullifiers are per-election). See
-  `script/CloneElection.s.sol` for the operator script. An election may also be an approval election
+  `script/CloneElection.s.sol` for the operator script. Elections
+  are listed with `getElectionIds(offset, limit)` — ids are dense
+  from 1, so `getElectionIds(0, electionCount())` lists them all;
+  pages clamp at the end and an offset past the end returns an
+  empty array. `script/ListElections.s.sol` prints the same listing
+  (one row per election: title, mode, state, tallies, total votes,
+  current winner) against a deployed contract, or against two fresh
+  elections as a dry run. An election may also be an approval election
   (see below): each ballot approves a subset of the choices, and the
   winner is the choice with the most approvals. See `docs/operator-runbook.md` for the end-to-end authority flow
   and `docs/threat-model.md` for what the system does and does not
@@ -424,7 +432,7 @@ already does, via `total_matches`).
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 19 invariants, 256 runs x depth 100,
+  elections, ballots): 20 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -444,12 +452,14 @@ already does, via `total_matches`).
   ghost chain recomputed from the ballots the handler cast, in cast
   order — so no ballot is ever counted without being chained. An
   18th pins the on-chain pause flag to the ghost flag the handler
-  flips, and a 19th pins every clone's configuration to what its
+  flips, a 19th pins every clone's configuration to what its
   source held at clone time — so a re-run always starts from exactly
-  the same rules as the election it was cloned from.
+  the same rules as the election it was cloned from — and a 20th
+  pins the paginated id listing to the dense range
+  `1 .. electionsCreated`, in creation order, pages included.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 15,770 bytes runtime), full-system
-  deployment at 5,076,962 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 16,076 bytes runtime), full-system
+  deployment at 5,138,334 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
@@ -520,12 +530,13 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-229 Foundry tests green: identity scheme (11), voter registry (13),
+237 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (47),
 approval voting (15), ranked voting (16), instant runoff (9), weighted voting (18),
 voter-root fix (8), results attestation (12), ballot chain (11), export results (1),
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
-system invariants (19, stateful fuzz:
+election discovery (7),
+system invariants (20, stateful fuzz:
 256 runs x depth 100); plus 79 pytest tests for the Python tooling.
 
 ## License
