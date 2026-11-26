@@ -47,6 +47,11 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///     always matches the ghost period, and a finalized election was
 ///     only finalized at or after `votingEnd + challengePeriod`
 ///     (finalize reverts while the cooling-off window is open).
+///   - turnout stats: each election's declared registered-voter
+///     count, its turnout basis points and its live leader with
+///     margin always match the ghost state (totals, counts, tallies),
+///     so the dashboard views can never disagree with the ballots
+///     and declarations that produced them.
 ///   - voting modes: each election's on-chain mode always matches the
 ///     ghost mode — the mode is fixed at creation and never changes,
 ///     so a ballot can never be counted under the wrong rules.
@@ -71,9 +76,10 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///     casts a ballot the contract would revert on — and no ballot
 ///     is ever counted while paused.
 ///   - election cloning: every clone's configuration (choices, voter
-///     root, pinned verifier, mode, quorum, challenge period) always
-///     matches its source's, so a re-run starts from exactly the same
-///     rules — while its tallies stay independent of the source's.
+///     root, pinned verifier, mode, quorum, challenge period,
+///     registered-voter count) always matches its source's, so a
+///     re-run starts from exactly the same rules — while its tallies
+///     stay independent of the source's.
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -302,6 +308,74 @@ contract ZkVotingInvariantsTest is Test {
         }
     }
 
+    /// @notice Every election's on-chain registered-voter count matches the ghost count.
+    /// @dev The count is 0 at creation and may only change before the
+    ///   window opens, so the ghost tracks every legal change; any
+    ///   drift means the contract changed a count it should have frozen.
+    function invariant_registeredVoterCountMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            assertEq(
+                handler.voting().registeredVoterCountOf(id),
+                handler.ghostRegisteredVoterCount(id),
+                "on-chain registered-voter count != ghost count"
+            );
+        }
+    }
+
+    /// @notice Every election's on-chain turnout matches the ghost state.
+    /// @dev `turnoutOf` reports the ghost total, the ghost declared
+    ///   count, and the basis points recomputed from them (0 when the
+    ///   count is undeclared, rounding down like the contract) — a
+    ///   mismatch means the view reads different state than the
+    ///   ballots and declarations actually produced.
+    function invariant_turnoutMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            (uint256 total, uint256 registered, uint256 bps) = handler.voting().turnoutOf(id);
+            uint256 ghostTotal = handler.ghostTotalVotes(id);
+            uint256 ghostRegistered = handler.ghostRegisteredVoterCount(id);
+            assertEq(total, ghostTotal, "turnout total != ghost total votes");
+            assertEq(registered, ghostRegistered, "turnout registered != ghost count");
+            uint256 expectedBps = ghostRegistered == 0 ? 0 : (ghostTotal * 10000) / ghostRegistered;
+            assertEq(bps, expectedBps, "turnout bps != ghost recomputation");
+        }
+    }
+
+    /// @notice Every election's on-chain leader matches the ghost tallies.
+    /// @dev The leader is the first choice with the highest ghost
+    ///   tally (ties go to the earliest, like `results`), the
+    ///   runner-up is the highest tally among the rest, and the
+    ///   margin is the gap — in every mode, since the view reads the
+    ///   same tallies the fuzz already pins down.
+    function invariant_leaderMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            uint256 n = handler.ghostChoiceCount(id);
+            uint256 leader;
+            uint256 leaderVotes;
+            for (uint256 i = 0; i < n; ++i) {
+                uint256 tally = handler.ghostTallies(id, i);
+                if (tally > leaderVotes) {
+                    leaderVotes = tally;
+                    leader = i;
+                }
+            }
+            uint256 runnerUp;
+            for (uint256 i = 0; i < n; ++i) {
+                if (i == leader) continue;
+                uint256 tally = handler.ghostTallies(id, i);
+                if (tally > runnerUp) runnerUp = tally;
+            }
+            (uint256 onLeader, uint256 onLeaderVotes, uint256 onRunnerUp, uint256 onMargin) =
+                handler.voting().leaderOf(id);
+            assertEq(onLeader, leader, "leader != ghost first-max choice");
+            assertEq(onLeaderVotes, leaderVotes, "leader votes != ghost max tally");
+            assertEq(onRunnerUp, runnerUp, "runner-up != ghost second tally");
+            assertEq(onMargin, leaderVotes - runnerUp, "margin != ghost gap");
+        }
+    }
+
     /// @notice Every election's on-chain mode matches the ghost mode.
     /// @dev The mode is fixed at creation and the contract exposes no
     ///   way to change it, so any drift means a ballot was counted
@@ -463,6 +537,11 @@ contract ZkVotingInvariantsTest is Test {
                 handler.voting().challengePeriodOf(id),
                 handler.cloneChallengeSnapshot(id),
                 "clone challenge period != period at clone time"
+            );
+            assertEq(
+                handler.voting().registeredVoterCountOf(id),
+                handler.cloneRegisteredCountSnapshot(id),
+                "clone registered-voter count != count at clone time"
             );
             (,, bytes32 cloneRoot,,,,,,,) = handler.voting().getElection(id);
             assertEq(cloneRoot, handler.cloneRootSnapshot(id), "clone voter root != root at clone time");
