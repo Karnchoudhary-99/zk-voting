@@ -1,3 +1,49 @@
+# Self-review checklist — 2026-11-26 (re-run)
+
+Re-run on a fresh clone (`/tmp/zk-voting-review3`) of `main` at PR #44.
+The 2026-11-25 review predates PRs #31–#44 — turnout stats, vote
+delegation, multi-winner top-k and the election archive — so the
+checklist was re-run in full before the public flip. The flip itself
+waits for the pace window (earliest ~2026-11-28); this checklist only
+verifies the repo is ready for it.
+
+## Results
+
+| Check | Result |
+|---|---|
+| Fresh clone builds (`forge build`) | ✅ clean (only pre-existing `block.timestamp` lints — voting windows are by design) |
+| `forge fmt --check` | ✅ clean |
+| Foundry suite (`forge test`) | ✅ 308 passed, 0 failed (23 suites, incl. 29 fuzz invariants, 256 runs × depth 100, 0 reverts) |
+| Python suite (`pytest tools/test_voter_tool.py`) | ✅ 111 passed |
+| Demo (`forge script script/Demo.s.sol`) | ✅ runs end-to-end: all twenty walkthroughs finalize with the expected winners (council 2) |
+| Export audit (`audit-results` on `exports/election-1-*.json`) | ✅ valid, all 12 checks pass |
+| Archive (`archive` + `verify-archive` on the same export) | ✅ valid, all 13 checks pass |
+| README test counts (308 Foundry + 111 pytest) | ✅ match the suite |
+| Gas report vs `forge build --sizes` | ✅ matches (ZkVoting 22,428 B runtime, deploy 6,412,550 gas; 2,148 B EIP-170 margin) |
+| EIP-170 size limit (24,576 B runtime) | ✅ all contracts under it (largest: ZkVoting 22,428 B) |
+| LICENSE | ✅ MIT, present |
+| `.gitignore` | ✅ sane (`out/`, `cache/`, `__pycache__/`, `exports/`, `*.log`) |
+| TODO / FIXME stubs | ✅ none (one hit is the checklist's own row text) |
+| Secrets / keys / tokens in the tree | ✅ none (hex values found are public test vectors: attestation hash, chain head, fixture commitments) |
+| Tracked binaries | ✅ none (64 tracked files, all source/docs; `lib/forge-std` is a submodule) |
+| Honest limitations documented | ✅ placeholder trusted-setup key, keccak256 instead of Poseidon, no circuit yet, archive cannot re-check phantom votes (README + gas report + tooling docs) |
+
+## Findings
+
+None. Note for the flip: GitHub Actions is billing-blocked at the
+account level (PR #41 and PR #44 CI jobs failed in 1–2 s with zero
+steps executed), so CI has not run on `main` since PR #40. The
+merges since then were verified locally per the #36 precedent.
+Karn needs to fix the billing/spending limit on return and re-run
+CI on `main` after the flip.
+
+## Previous review (2026-11-25, PR #30)
+
+- Fresh-clone verification at 218 Foundry + 79 pytest green.
+- Found and fixed: PR #29 was merged on red CI (`forge fmt --check`
+  failed on `script/Demo.s.sol`) — fixed by PR #30; lesson: read the
+  check result *before* merging.
+
 # Self-review checklist — 2026-11-25 (re-run)
 
 Re-run on a fresh clone (`/tmp/zk-voting-review2`) of `main` at PR #30.
@@ -50,3 +96,5 @@ the public flip. The flip itself waits for the pace window (earliest
 - Nothing code-side. Flip to public on/after ~2026-11-28 (pace rule),
   then add topics (`solidity`, `zero-knowledge`, `voting`,
   `foundry`, `groth16`, `web3`).
+- After the flip, re-run CI on `main` once the account billing block
+  is fixed (see Findings above).
