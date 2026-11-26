@@ -1693,6 +1693,26 @@ def main(argv: list[str] | None = None) -> int:
     ballot_chain_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
                                 help="voting mode (default single)")
 
+    archive_p = sub.add_parser(
+        "archive",
+        help="bundle an election into one self-contained archive file (public data only, no voter secrets)",
+    )
+    archive_p.add_argument("--results", required=True, help="export JSON from script/ExportResults.s.sol")
+    archive_p.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    archive_p.add_argument("--voters", required=True, help="voter-set JSON (only commitments are copied in)")
+    archive_p.add_argument("--election-id", type=int, required=True)
+    archive_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                           help="voting mode (default single; the export's mode field wins when present)")
+    archive_p.add_argument("--out", required=True, help="where to write the archive JSON")
+
+    verify_archive_p = sub.add_parser(
+        "verify-archive",
+        help="verify a self-contained election archive from public data alone (exit 1 when any check fails)",
+    )
+    verify_archive_p.add_argument("--archive", required=True, help="archive JSON written by the archive command")
+    verify_archive_p.add_argument("--election-id", type=int, default=None,
+                                  help="election id (default: the one in the archive)")
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -1829,6 +1849,31 @@ def main(argv: list[str] | None = None) -> int:
                 results["winning_choice"],
                 results.get("quorum", 0),
             )))
+        elif args.command == "archive":
+            with open(args.results, encoding="utf-8") as handle:
+                results = json.load(handle)
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            voters = load_voter_set(args.voters)
+            archive = build_archive(results, ballot_list, voters, args.election_id, mode=args.mode)
+            with open(args.out, "w", encoding="utf-8") as handle:
+                json.dump(archive, handle, indent=2)
+                handle.write("\n")
+            print(json.dumps({
+                "archive": args.out,
+                "election_id": args.election_id,
+                "mode": archive["election"].get("mode", args.mode),
+                "ballots": len(ballot_list),
+                "voters": len(voters),
+                "manifest": archive["manifest"],
+            }, indent=2))
+            return 0
+        elif args.command == "verify-archive":
+            with open(args.archive, encoding="utf-8") as handle:
+                archive = json.load(handle)
+            result = verify_archive(archive, election_id=args.election_id)
+            print(json.dumps(result, indent=2))
+            return 0 if result["valid"] else 1
         elif args.command == "ballot-chain":
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]
