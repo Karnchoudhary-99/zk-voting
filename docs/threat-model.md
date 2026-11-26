@@ -89,13 +89,13 @@ limitation is a real gap, not a roadmap promise.
 - Finalizing below the quorum → reverts (`QuorumNotMet`); the quorum
   itself can only be set before the window opens, and a finalized
   election always met its quorum (`test/ZkVotingInvariants.t.sol`,
-  25 invariants, fuzzed).
+  28 invariants, fuzzed).
 - Finalizing inside the challenge window → reverts
   (`ChallengeWindowOpen`, with the earliest finalize time); the
   period itself can only be set before the window opens, is capped
   at 365 days (so it can never become a finalization lock-up), and
   a finalized election always waited out its window
-  (`test/ZkVotingInvariants.t.sol`, 25 invariants, fuzzed).
+  (`test/ZkVotingInvariants.t.sol`, 28 invariants, fuzzed).
 - A wrong registered-voter count can only misstate the turnout stat,
   never the tally: the count is the authority's declaration (the
   contract cannot count a Merkle root's leaves), it is frozen once
@@ -105,16 +105,16 @@ limitation is a real gap, not a roadmap promise.
   voter set, and the fuzz pins the on-chain count, turnout and
   leader to the ghost state (`invariant_registeredVoterCountMatchesGhost`,
   `invariant_turnoutMatchesGhost`, `invariant_leaderMatchesGhost`,
-  25 invariants, fuzzed).
+  28 invariants, fuzzed).
 - Finalized tallies never change; cancelled tallies stay frozen at
   the cancel-time total; voting ends only move forward; each
   election's pinned verifier always matches its ghost pin
-  (`test/ZkVotingInvariants.t.sol`, 25 invariants, fuzzed).
+  (`test/ZkVotingInvariants.t.sol`, 28 invariants, fuzzed).
 - Approval ballots: an empty bitmask or a bit above the choice count
   → reverts (`InvalidApprovals`); `castVote` on an approval election
   and `castApprovalVote` on a single-choice election → revert
   (`WrongVotingMode`); the fuzz pins the mode per election
-  (`invariant_votingModeMatchesGhost`, 25 invariants, fuzzed) and
+  (`invariant_votingModeMatchesGhost`, 28 invariants, fuzzed) and
   checks approval tally arithmetic — tallies sum to between
   `totalVotes` and `totalVotes * choices`, no tally above
   `totalVotes`.
@@ -180,7 +180,7 @@ limitation is a real gap, not a roadmap promise.
   change any cast ballot or tally: it only blocks new ballots, and
   a ballot attempted while paused spends no nullifier. The fuzz
   pins the on-chain flag to the ghost flag
-  (`invariant_pausedStateMatchesGhost`, 25 invariants, fuzzed).
+  (`invariant_pausedStateMatchesGhost`, 28 invariants, fuzzed).
 - `cloneElection` is owner-only, so a compromised owner key can
   re-run an election under its existing rules — but the clone adds
   no new trust: it can only copy a configuration the owner could
@@ -189,7 +189,26 @@ limitation is a real gap, not a roadmap promise.
   (nullifiers are per-election, and the clone starts with zero
   tallies and its own chain genesis). The fuzz pins every clone's
   configuration to what its source held at clone time
-  (`invariant_cloneMatchesSource`, 25 invariants, fuzzed).
+  (`invariant_cloneMatchesSource`, 28 invariants, fuzzed).
+- Vote delegation: a lent-out vote cannot be cast directly
+  (`VoteIsDelegated`) and cannot be redeemed twice (each redemption
+  spends the delegator's nullifier); a delegation to your own
+  nullifier cannot be redeemed (`SelfDelegation`), so one voter
+  can never count twice through self-delegation. A delegation
+  spends nothing until redemption, so revoking always hands the
+  vote back — unless the delegate already redeemed it, in which
+  case the vote is cast and the nullifier is spent. The fuzz pins
+  every delegation to its ghost record, every redeemed delegation
+  to a spent nullifier, and every live delegation to an unspent
+  one (`invariant_delegationMatchesGhost`,
+  `invariant_redeemedDelegationsAreSpent`,
+  `invariant_liveDelegationsAreUnspent`, 28 invariants, fuzzed).
+  What delegation does NOT check: the delegate's registration —
+  the contract holds no Merkle proof for the delegate, so a
+  delegation to an unregistered commitment can never be redeemed
+  and must be revoked; the risk is a stranded vote, not a forged
+  one, because redemption still requires the delegate's own
+  membership proof.
 
 ## Out of scope
 

@@ -9,7 +9,7 @@ Measured with Foundry (solc 0.8.24, optimizer on, 200 runs) on
 
 | Contract | Runtime (B) | Initcode (B) | Runtime margin (B) |
 | --- | --- | --- | --- |
-| ZkVoting | 17,816 | 18,144 | 6,760 |
+| ZkVoting | 21,738 | 22,066 | 2,838 |
 | Groth16Verifier | 2,814 | 3,932 | 21,762 |
 | VoterRegistry | 1,552 | 1,643 | 23,024 |
 | MockVerifier | 1,310 | 1,419 | 23,266 |
@@ -27,10 +27,13 @@ project #36 (Freelance Reputation Protocol), which exceeded it at
 `forge script script/Deploy.s.sol` deploys the full system
 (VoterRegistry + NullifierRegistry + Groth16Verifier + ZkVoting,
 plus the nullifier-ownership transfer to ZkVoting) for
-**5,487,373 gas** in one script run. (`ZkVoting` grew by 1,010 bytes
-of runtime with the registered-voter count, turnout and leader
-views, from the pre-turnout 16,806; deployment is up ~202,596 gas
-from the pre-turnout 5,284,777.)
+**6,274,104 gas** in one script run. (`ZkVoting` grew by 3,922 bytes
+of runtime with vote delegation (delegate/revoke/redeem, views,
+events, errors), from the pre-delegation 17,816; deployment is up
+786,731 gas from the pre-delegation 5,487,373. The runtime margin
+to the EIP-170 limit is now only 2,838 bytes: the next large feature
+must either stay small or move code out of `ZkVoting` — the contract
+is one feature away from the ceiling.)
 
 ## Happy-path calls
 
@@ -74,12 +77,15 @@ included), so treat them as upper bounds on the call itself:
 | List elections (5 created, full page + tail page) | `test_fullListInCreationOrder` | 1,325,243 |
 | Register a voter | `test_registerMarksVoterRegistered` | 85,074 |
 | Spend a nullifier | `test_spendMarksNullifierSpent` | 62,891 |
+| Delegate a vote (record + views) | `test_delegateVoteRecordsDelegation` | 465,233 |
+| Redeem a delegation (delegate + 2 delegators, 3 ballots) | `test_castDelegatedVoteCountsDelegatePlusDelegators` | 806,141 |
+| Revoke a delegation, then vote directly | `test_delegatedVoterCannotVoteDirectlyUntilRevoke` | 560,255 |
 
 ## Invariant fuzz cost
 
-`ZkVotingInvariantsTest`: 22 invariants, 256 runs x depth 100
+`ZkVotingInvariantsTest`: 28 invariants, 256 runs x depth 100
 (25,600 handler calls per invariant, 0 reverts). Full suite runs in
-~100s locally; the invariant suite dominates that time, as expected
+~170s locally; the invariant suite dominates that time, as expected
 for stateful fuzzing.
 
 ## Notes / honest limitations

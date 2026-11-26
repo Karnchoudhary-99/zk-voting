@@ -32,6 +32,7 @@ a counter.
 - [x] Election discovery (paginated `getElectionIds` + `ListElections` operator script + demo step 16)
 - [x] Finalize challenge window (setChallengePeriod, finalize gate, clone copy, fuzz + demo step 17 + operator script)
 - [x] Turnout stats (registered-voter count, turnoutOf, leaderOf, fuzz + demo step 18 + operator script + stats CLI + audit check 12)
+- [x] Vote delegation (delegateVote, revokeDelegation, castDelegatedVote, fuzz + demo step 19 + tooling mirror)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) and re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -73,9 +74,14 @@ only the hash function changes.
 ## Proof verification (done)
 
 - `IVerifier` — the proof interface. A ballot's proof is verified
-  against the public inputs `[voterRoot, nullifier, electionId, choice]`.
-  The circuit proves membership in the voter root, correct nullifier
-  derivation, and the stated choice — without revealing the voter.
+  against the public inputs `[voterRoot, nullifier, electionId, payload]`,
+  where the payload is the statement being proved: the choice for a
+  single ballot, the approval bitmask, the packed ranking, the bound
+  (choice, weight) value, the delegate's commitment for a delegation,
+  the bound (choice, delegate) value for a delegated ballot, or zero
+  for a revocation. The circuit proves membership in the voter root,
+  correct nullifier derivation, and the stated payload — without
+  revealing the voter.
 - `Groth16Verifier` — the real Groth16 verification equation
   (`e(-A,B) · e(α,β) · e(vk_x,γ) · e(C,δ) == 1`) over alt_bn128, using
   the pairing precompile. The verifying key is fixed at deployment.
@@ -137,7 +143,7 @@ ghost pin.
   its result becomes immutable. The period is frozen once voting
   opens, capped at 365 days, and read with `challengePeriodOf` and
   `finalizeAt`. The authority can also halt ballot casting
-  across every election at once (`pause`, owner-only): all four cast
+  across every election at once (`pause`, owner-only): all five cast
   functions revert (`VotingIsPaused`) while paused, and no ballot is
   accepted anywhere — the emergency brake for a verifier bug, a bad
   circuit deployment, or a compromised operator key discovered
@@ -471,11 +477,54 @@ the auditor's twelfth check compares the authority's declaration
 against the voter set it holds. `script/SetRegisteredVoterCount.s.sol`
 is the operator script for the declaration (CI dry-runs it).
 
+## Vote delegation (done)
+
+A registered voter can lend their vote to another registered voter
+in a single-choice election, instead of casting it themselves.
+`delegateVote` records the loan with a proof whose fourth public
+input is the delegate's identity commitment — the same "fourth input
+is the statement payload" pattern the ballot functions use — and
+spends no nullifier yet, so the delegator keeps the vote until the
+delegate redeems it. `revokeDelegation` takes the loan back with a
+second proof (fourth input zero) and the voter can vote directly
+again. The delegate redeems with `castDelegatedVote`: one call casts
+the delegate's own ballot plus every vote delegated to them, the
+proof binding the (choice, delegate) pair via
+`_bindChoiceDelegate` (keccak256 of the pair, reduced modulo the
+alt_bn128 scalar field, like `_bindChoiceWeight`), and each redeemed
+delegation spends its nullifier — so the delegator can neither vote
+directly nor be redeemed twice.
+
+One vote, one count, either way: while a loan stands, the delegator's
+direct ballot reverts (`VoteIsDelegated`); a delegation to the
+delegate's own nullifier cannot be redeemed (`SelfDelegation`); and
+redemption is capped at 32 delegations per call (a larger delegation
+redeems across several calls). Delegating is allowed from creation
+until the window closes — before the window opens or mid-vote — but a
+delegation that arrives after the delegate already voted stays
+redeemable only until the delegator revokes it. Delegated ballots
+chain on their counted choice, so the auditor recomputing the chain
+from `BallotCast` events still matches (the binding lives in the
+`DelegatedVotesCast` event and the delegation records). A clone
+starts with no delegations, like it starts with no ballots.
+
+Honest limitations: the delegation and delegated-ballot proofs need
+their own circuit statements (a delegation statement and a
+choice-plus-delegate statement) in a production setup — the same
+placeholder-key caveat as the ballot proofs. And the contract does
+not check that the delegate is registered: it holds no Merkle proof
+for the delegate, so a delegation to an unregistered commitment can
+never be redeemed (the delegate cannot prove membership when
+redeeming) and must be revoked — delegate only to voters you know
+are in the election's root. Off-chain,
+`tools/voter_tool.py bind-choice-delegate` computes the bound
+(choice, delegate) value a delegated ballot proves.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
   stateful fuzz over the whole system (registry, nullifiers,
-  elections, ballots): 25 invariants, 256 runs x depth 100,
+  elections, ballots): 28 invariants, 256 runs x depth 100,
   25,600 handler calls per invariant, 0 reverts. The handler only
   issues guarded calls (`fail_on_revert = true`). Invariants pin
   down: tallies sum to totalVotes and match the spent-nullifier
@@ -508,10 +557,13 @@ is the operator script for the declaration (CI dry-runs it).
   count and recomputed basis points, and a 25th pins every election's
   live leader, runner-up and margin to the ghost tallies, in every
   mode — and the clone invariant checks the registered-voter count
-  snapshot too.
+  snapshot too. A 26th pins every delegation to its ghost record, a
+  27th pins every redeemed delegation's nullifier to spent, and a
+  28th pins every live (unredeemed) delegation's nullifier to
+  unspent — delegation lends the vote without spending it.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 17,816 bytes runtime), full-system
-  deployment at 5,487,373 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 21,738 bytes runtime), full-system
+  deployment at 6,274,104 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 
@@ -582,14 +634,14 @@ forge script script/Demo.s.sol
 
 ## Tests
 
-267 Foundry tests green: identity scheme (11), voter registry (13),
+293 Foundry tests green: identity scheme (11), voter registry (13),
 nullifier registry (9), verifiers (9), Merkle (7), election lifecycle (47),
 approval voting (15), ranked voting (16), instant runoff (9), weighted voting (18),
 voter-root fix (8), results attestation (12), ballot chain (11), export results (1),
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
 election discovery (7), challenge window (12), turnout stats (13),
-system invariants (25, stateful fuzz:
-256 runs x depth 100); plus 87 pytest tests for the Python tooling.
+vote delegation (23), system invariants (28, stateful fuzz:
+256 runs x depth 100); plus 89 pytest tests for the Python tooling.
 
 ## License
 
