@@ -562,4 +562,59 @@ contract ZkVotingInvariantsTest is Test {
     function invariant_pausedStateMatchesGhost() public view {
         assertEq(handler.voting().paused(), handler.ghostPaused(), "paused flag != ghost paused flag");
     }
+
+    /// @notice Every delegation on-chain matches the ghost record.
+    /// @dev The handler only ever delegates between pooled identities,
+    ///   so iterating the 8 pool nullifiers per election covers every
+    ///   delegation the fuzz could have created — including revoked
+    ///   ones, which read back as zero on both sides.
+    function invariant_delegationMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            for (uint256 i = 0; i < handler.IDENTITY_COUNT(); ++i) {
+                bytes32 nullifier = handler.identityNullifier(i, id);
+                assertEq(
+                    handler.voting().delegationOf(id, nullifier),
+                    handler.ghostDelegation(id, nullifier),
+                    "delegation != ghost delegation"
+                );
+                assertEq(
+                    handler.voting().delegationRedeemed(id, nullifier),
+                    handler.ghostDelegationRedeemed(id, nullifier),
+                    "delegation redeemed != ghost redeemed"
+                );
+            }
+        }
+    }
+
+    /// @notice A redeemed delegation's nullifier is spent — on-chain
+    ///   and in the ghost — so the delegator can neither vote directly
+    ///   nor be redeemed a second time.
+    function invariant_redeemedDelegationsAreSpent() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            for (uint256 i = 0; i < handler.IDENTITY_COUNT(); ++i) {
+                bytes32 nullifier = handler.identityNullifier(i, id);
+                if (!handler.ghostDelegationRedeemed(id, nullifier)) continue;
+                assertTrue(handler.ghostSpent(id, nullifier), "redeemed delegation not spent in ghost");
+                assertTrue(handler.nullifiers().isSpent(id, nullifier), "redeemed delegation not spent on-chain");
+            }
+        }
+    }
+
+    /// @notice A live (unredeemed) delegation spends nothing: the
+    ///   delegator keeps their vote until the delegate redeems it or
+    ///   they revoke it, so the nullifier must still be unspent.
+    function invariant_liveDelegationsAreUnspent() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            for (uint256 i = 0; i < handler.IDENTITY_COUNT(); ++i) {
+                bytes32 nullifier = handler.identityNullifier(i, id);
+                if (handler.ghostDelegation(id, nullifier) == bytes32(0)) continue;
+                if (handler.ghostDelegationRedeemed(id, nullifier)) continue;
+                assertFalse(handler.ghostSpent(id, nullifier), "live delegation spent in ghost");
+                assertFalse(handler.nullifiers().isSpent(id, nullifier), "live delegation spent on-chain");
+            }
+        }
+    }
 }

@@ -53,6 +53,7 @@ __all__ = [
     "compute_nullifier",
     "compute_weighted_leaf",
     "bind_choice_weight",
+    "bind_choice_delegate",
     "matches_commitment",
     "merkle_root",
     "merkle_proof",
@@ -233,6 +234,24 @@ def bind_choice_weight(choice: int, weight: int) -> int:
     if not isinstance(weight, int) or isinstance(weight, bool) or weight < 1:
         raise ValueError("weight must be a positive integer, got %r" % (weight,))
     return int.from_bytes(keccak256(_u256(choice) + _u256(weight)), "big") % SCALAR_FIELD
+
+
+def bind_choice_delegate(choice: int, delegate_commitment: bytes) -> int:
+    """Bind a (choice, delegate) pair into one field element.
+
+    The fourth public input of a delegated ballot's proof: the
+    keccak256 hash of the pair, reduced modulo the alt_bn128 scalar
+    field so it is always a valid field element for the real Groth16
+    verifier (a raw keccak hash can exceed the field). Mirrors
+    ``ZkVoting._bindChoiceDelegate`` exactly — the same construction
+    as ``bind_choice_weight``, with the delegate's identity
+    commitment in place of the weight.
+    """
+    if not isinstance(choice, int) or isinstance(choice, bool) or choice < 0:
+        raise ValueError("choice must be a non-negative integer, got %r" % (choice,))
+    if not isinstance(delegate_commitment, (bytes, bytearray)) or len(delegate_commitment) != 32:
+        raise ValueError("delegate_commitment must be 32 bytes, got %r" % (delegate_commitment,))
+    return int.from_bytes(keccak256(_u256(choice) + bytes(delegate_commitment)), "big") % SCALAR_FIELD
 
 
 def compute_receipt(nullifier: bytes, choice: int, election_id: int) -> bytes:
@@ -1318,6 +1337,13 @@ def main(argv: list[str] | None = None) -> int:
     weighted_leaf.add_argument("--commitment", required=True, help="0x hex identity commitment")
     weighted_leaf.add_argument("--weight", type=int, required=True)
 
+    bind_delegate = sub.add_parser(
+        "bind-choice-delegate",
+        help="bind a (choice, delegate commitment) pair into the field element a delegated ballot proves",
+    )
+    bind_delegate.add_argument("--choice", type=int, required=True)
+    bind_delegate.add_argument("--delegate-commitment", required=True, help="0x hex identity commitment of the delegate")
+
     commitment = sub.add_parser("commitment", help="compute an identity commitment")
     commitment.add_argument("--secret", required=True)
     commitment.add_argument("--nullifier-secret", required=True)
@@ -1450,6 +1476,8 @@ def main(argv: list[str] | None = None) -> int:
             print("wrote %d voters to %s" % (len(voters), args.out))
         elif args.command == "weighted-leaf":
             print(_hex(compute_weighted_leaf(_parse_hex(args.commitment), args.weight)))
+        elif args.command == "bind-choice-delegate":
+            print(bind_choice_delegate(args.choice, _parse_hex(args.delegate_commitment)))
         elif args.command == "commitment":
             print(_hex(compute_commitment(_parse_u256(args.secret), _parse_u256(args.nullifier_secret))))
         elif args.command == "nullifier":
