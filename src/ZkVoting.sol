@@ -48,6 +48,19 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   quorum is frozen once voting opens, so voters are never judged
 ///   against a bar that moved mid-election.
 ///
+///   An election may also carry a challenge period: a cooling-off
+///   delay between the voting window closing and `finalize`, set with
+///   `setChallengePeriod` before the window opens (0 = no delay, the
+///   default). While the window is open, `finalize` reverts — the
+///   delay is time for auditors and voters to check the ballots and
+///   the tally against the chain, and for the authority to cancel a
+///   compromised election before its result becomes immutable. Like
+///   the quorum it is frozen once voting opens, so the finalize time
+///   voters were promised cannot move after they have voted. The
+///   period is capped at 365 days: a longer delay would be a
+///   finalization lock-up by another name, and the cap keeps the
+///   `votingEnd + challengePeriod` arithmetic overflow-free.
+///
 ///   The authority can also halt ballot casting across every election
 ///   at once with `pause` — the emergency brake for a verifier bug,
 ///   a bad circuit deployment, or a compromised operator key discovered
@@ -63,8 +76,9 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   the operator triages the others.
 ///
 ///   A finished election can be re-run with `cloneElection`: it
-///   copies the source's choices, voter root, pinned verifier, mode
-///   and quorum into a fresh election with a new title and window.
+///   copies the source's choices, voter root, pinned verifier, mode,
+///   quorum and challenge period into a fresh election with a new
+///   title and window.
 ///   The clone starts empty — no ballots, zero tallies, its own
 ///   ballot-chain genesis — so the re-run never inherits the
 ///   source's votes, and a voter who voted in the source can still
@@ -158,6 +172,12 @@ contract ZkVoting is Ownable {
     /// @notice Maximum number of choices in an election.
     uint256 public constant MAX_CHOICES = 16;
 
+    /// @notice Longest challenge period an election may carry.
+    /// @dev 365 days — long enough for any real audit, short enough
+    ///   that `votingEnd + challengePeriod` can never overflow and a
+    ///   challenge period can never become a finalization lock-up.
+    uint256 public constant MAX_CHALLENGE_PERIOD = 365 days;
+
     /// @notice Order of the alt_bn128 scalar field.
     /// @dev Public inputs must be below this (see `Groth16Verifier`,
     ///   which holds the same constant): the weighted ballot's fourth
@@ -195,6 +215,7 @@ contract ZkVoting is Ownable {
         uint256 votingStart;
         uint256 votingEnd;
         uint256 quorum;
+        uint256 challengePeriod;
         bool finalized;
         bool cancelled;
         uint256[] tallies;
@@ -252,6 +273,7 @@ contract ZkVoting is Ownable {
     event ElectionVerifierUpdated(uint256 indexed electionId, address indexed verifier);
     event ElectionVoterRootUpdated(uint256 indexed electionId, bytes32 indexed newVoterRoot);
     event QuorumUpdated(uint256 indexed electionId, uint256 quorum);
+    event ChallengePeriodUpdated(uint256 indexed electionId, uint256 challengePeriod);
 
     error InvalidChoiceCount(uint256 count);
     error ZeroVoterRoot();
@@ -267,6 +289,8 @@ contract ZkVoting is Ownable {
     error ElectionIsCancelled(uint256 electionId);
     error InvalidExtension(uint256 electionId);
     error VotingNotEnded(uint256 electionId);
+    error ChallengeWindowOpen(uint256 electionId, uint256 finalizeAt);
+    error ChallengePeriodTooLong(uint256 challengePeriod);
     error VotingAlreadyOpen(uint256 electionId);
     error QuorumNotMet(uint256 electionId, uint256 totalVotes, uint256 quorum);
     error WrongVotingMode(uint256 electionId);
@@ -399,6 +423,10 @@ contract ZkVoting is Ownable {
         if (source.quorum != 0) {
             _elections[electionId].quorum = source.quorum;
             emit QuorumUpdated(electionId, source.quorum);
+        }
+        if (source.challengePeriod != 0) {
+            _elections[electionId].challengePeriod = source.challengePeriod;
+            emit ChallengePeriodUpdated(electionId, source.challengePeriod);
         }
         emit ElectionCloned(sourceId, electionId);
     }
@@ -677,6 +705,12 @@ contract ZkVoting is Ownable {
         if (election.cancelled) revert ElectionIsCancelled(electionId);
         if (election.finalized) revert AlreadyFinalized(electionId);
         if (block.timestamp < election.votingEnd) revert VotingNotEnded(electionId);
+        // The challenge window runs from the close of voting until
+        // votingEnd + challengePeriod: finalization waits for it so
+        // auditors get their cooling-off time. A zero period
+        // finalizes the moment voting ends, exactly as before.
+        uint256 finalizeAt = election.votingEnd + election.challengePeriod;
+        if (block.timestamp < finalizeAt) revert ChallengeWindowOpen(electionId, finalizeAt);
         if (election.totalVotes < election.quorum) {
             revert QuorumNotMet(electionId, election.totalVotes, election.quorum);
         }
@@ -908,6 +942,26 @@ contract ZkVoting is Ownable {
         emit ElectionVoterRootUpdated(electionId, newVoterRoot);
     }
 
+    /// @notice Set one election's challenge period before it opens.
+    /// @dev Only before `votingStart`: once ballots can be cast the
+    ///   period is frozen, so the finalize time voters were promised
+    ///   cannot move after they have voted. `0` means no delay (the
+    ///   default) — setting it back to 0 clears the delay. Capped at
+    ///   `MAX_CHALLENGE_PERIOD` (365 days): beyond that the delay
+    ///   stops being a cooling-off window and becomes a finalization
+    ///   lock-up, and the cap keeps `votingEnd + challengePeriod`
+    ///   overflow-free in `finalize`.
+    function setChallengePeriod(uint256 electionId, uint256 challengePeriod) external onlyOwner {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.finalized) revert AlreadyFinalized(electionId);
+        if (election.cancelled) revert AlreadyCancelled(electionId);
+        if (block.timestamp >= election.votingStart) revert VotingAlreadyOpen(electionId);
+        if (challengePeriod > MAX_CHALLENGE_PERIOD) revert ChallengePeriodTooLong(challengePeriod);
+        election.challengePeriod = challengePeriod;
+        emit ChallengePeriodUpdated(electionId, challengePeriod);
+    }
+
     /// @notice Set one election's minimum-turnout quorum before it opens.
     /// @dev Only before `votingStart`: once ballots can be cast the
     ///   quorum is frozen, so voters are never judged against a bar
@@ -960,6 +1014,28 @@ contract ZkVoting is Ownable {
         Election storage election = _elections[electionId];
         if (election.votingEnd == 0) revert ElectionNotFound(electionId);
         return election.totalVotes >= election.quorum;
+    }
+
+    /// @notice One election's challenge period in seconds (0 = no delay).
+    /// @dev The period is not part of `getElection`'s tuple — read it
+    ///   here. (Eleven return values overflow the EVM stack, so the
+    ///   period gets its own getter, like the pinned verifier.)
+    function challengePeriodOf(uint256 electionId) external view returns (uint256) {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        return election.challengePeriod;
+    }
+
+    /// @notice The earliest time one election may be finalized.
+    /// @dev `votingEnd + challengePeriod` — the end of the cooling-off
+    ///   window. Before voting ends this is still the honest answer
+    ///   (finalize reverts with `VotingNotEnded` until then anyway),
+    ///   and after the window it is in the past, so a zero-period
+    ///   election reports its own `votingEnd`.
+    function finalizeAt(uint256 electionId) external view returns (uint256) {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        return election.votingEnd + election.challengePeriod;
     }
 
     /// @notice How many ranked ballots one ranked election holds.
