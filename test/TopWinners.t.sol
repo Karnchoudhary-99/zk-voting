@@ -194,6 +194,48 @@ contract TopWinnersTest is Test {
         assertEq(votes[1], 3);
     }
 
+    function _createSingleElection() internal returns (uint256) {
+        return voting.createElection(
+            "Best Mars Rover",
+            _choices3(),
+            voterRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp,
+            block.timestamp + 1 days
+        );
+    }
+
+    function test_topWinnersRanksBallotsInSingleElections() public {
+        uint256 id = _createSingleElection();
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+        voting.castVote(id, nullifier2, 1, proofA, proofB, proofC);
+        voting.castVote(id, nullifier3, 0, proofA, proofB, proofC);
+        (uint256[] memory winners, uint256[] memory votes) = voting.topWinners(id, 2);
+        assertEq(winners[0], 0);
+        assertEq(winners[1], 1);
+        assertEq(votes[0], 2);
+        assertEq(votes[1], 1);
+    }
+
+    function test_topWinnersStillWorksAfterFinalization() public {
+        uint256 id = _createSingleElection();
+        voting.castVote(id, nullifier1, 0, proofA, proofB, proofC);
+        voting.castVote(id, nullifier2, 1, proofA, proofB, proofC);
+        voting.castVote(id, nullifier3, 0, proofA, proofB, proofC);
+        (uint256[] memory beforeWinners, uint256[] memory beforeVotes) = voting.topWinners(id, 2);
+        vm.warp(block.timestamp + 1 days + 1);
+        voting.finalize(id);
+        (uint256[] memory winners, uint256[] memory votes) = voting.topWinners(id, 2);
+        assertEq(winners[0], beforeWinners[0]);
+        assertEq(winners[1], beforeWinners[1]);
+        assertEq(votes[0], beforeVotes[0]);
+        assertEq(votes[1], beforeVotes[1]);
+        (,, uint256 winner, bool finalized) = voting.results(id);
+        assertTrue(finalized);
+        assertEq(winners[0], winner);
+    }
+
     function test_topWinnersRejectsZeroK() public {
         uint256 id = _createApprovalElection();
         vm.expectRevert(abi.encodeWithSelector(ZkVoting.InvalidTopK.selector, 0));
