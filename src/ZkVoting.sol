@@ -167,7 +167,9 @@ import {NullifierRegistry} from "./NullifierRegistry.sol";
 ///   every cast ballot with `keccak256(prevHead, nullifier, voteData)`,
 ///   where `voteData` is the ballot's fourth public input (the choice,
 ///   the approval bitmask, the packed ranking, or the bound
-///   choice-weight value). The head therefore commits to the exact
+///   choice-weight value) — except a delegated ballot, which chains
+///   on its counted choice (see `castDelegatedVote`), so the auditor
+///   recomputing from `BallotCast` events still matches. The head therefore commits to the exact
 ///   ballots cast, in the exact order they were cast: a dropped,
 ///   inserted, reordered or altered ballot recomputes to a different
 ///   head. The chain is independent of the voter root on purpose — a
@@ -191,6 +193,12 @@ contract ZkVoting is Ownable {
     ///   that `votingEnd + challengePeriod` can never overflow and a
     ///   challenge period can never become a finalization lock-up.
     uint256 public constant MAX_CHALLENGE_PERIOD = 365 days;
+
+    /// @notice Most delegated ballots one `castDelegatedVote` may redeem.
+    /// @dev Caps the redemption loop so a single call cannot run away
+    ///   on gas: a delegate carrying more delegations redeems them
+    ///   across several calls, one batch at a time.
+    uint256 public constant MAX_DELEGATED_PER_BALLOT = 32;
 
     /// @notice Order of the alt_bn128 scalar field.
     /// @dev Public inputs must be below this (see `Groth16Verifier`,
@@ -273,6 +281,24 @@ contract ZkVoting is Ownable {
     ///   can never go stale.
     mapping(uint256 => bytes32) private _attestations;
 
+    /// @notice Vote delegations per election (`delegateVote`): the
+    ///   delegate's identity commitment a nullifier's vote is lent
+    ///   to, or `bytes32(0)` when the nullifier has no outstanding
+    ///   delegation. A delegation is recorded by the delegator's
+    ///   proof, consumes no nullifier until the delegate redeems it,
+    ///   and is deleted by `revokeDelegation` — so a delegator who
+    ///   changes their mind votes directly again. The record survives
+    ///   redemption (see `_delegationRedeemed`) so `castVote` can
+    ///   tell a lent-out vote from a spent one.
+    mapping(uint256 => mapping(bytes32 => bytes32)) private _delegations;
+
+    /// @notice Whether a delegation has been redeemed (`castDelegatedVote`).
+    /// @dev Only meaningful while `_delegations` holds the record: a
+    ///   redeemed delegation's nullifier is spent in the registry, so
+    ///   the delegator can neither vote directly nor revoke — the
+    ///   vote is cast, and the record stays only as the audit trail.
+    mapping(uint256 => mapping(bytes32 => bool)) private _delegationRedeemed;
+
     event ElectionCreated(
         uint256 indexed electionId,
         string title,
@@ -297,6 +323,9 @@ contract ZkVoting is Ownable {
     event QuorumUpdated(uint256 indexed electionId, uint256 quorum);
     event ChallengePeriodUpdated(uint256 indexed electionId, uint256 challengePeriod);
     event RegisteredVoterCountUpdated(uint256 indexed electionId, uint256 registeredVoterCount);
+    event VoteDelegated(uint256 indexed electionId, bytes32 indexed nullifier, bytes32 indexed delegateCommitment);
+    event DelegationRevoked(uint256 indexed electionId, bytes32 indexed nullifier);
+    event DelegatedVotesCast(uint256 indexed electionId, bytes32 indexed nullifier, uint256 delegatedCount);
 
     error InvalidChoiceCount(uint256 count);
     error ZeroVoterRoot();
@@ -327,6 +356,15 @@ contract ZkVoting is Ownable {
     error VotingIsPaused();
     error AlreadyPaused();
     error NotPaused();
+    error InvalidDelegate();
+    error AlreadyDelegated(uint256 electionId, bytes32 nullifier);
+    error NoDelegation(uint256 electionId, bytes32 nullifier);
+    error DelegationRedeemed(uint256 electionId, bytes32 nullifier);
+    error WrongDelegate(uint256 electionId, bytes32 nullifier);
+    error VoteIsDelegated(uint256 electionId);
+    error TooManyDelegatedBallots(uint256 count);
+    error BallotAlreadyCast(uint256 electionId, bytes32 nullifier);
+    error SelfDelegation(uint256 electionId);
 
     constructor(IVerifier verifier_, NullifierRegistry nullifierRegistry_) {
         if (address(verifier_) == address(0) || address(nullifierRegistry_) == address(0)) revert ZeroAddress();
@@ -517,6 +555,13 @@ contract ZkVoting is Ownable {
         if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
         if (choice >= election.choices.length) revert InvalidChoice(choice);
         if (nullifier == bytes32(0)) revert ZeroNullifier();
+        // A lent-out vote cannot be cast directly: the delegator's
+        // ballot belongs to the delegate until the delegation is
+        // revoked (or redeemed, after which the nullifier is spent
+        // and the registry rejects the replay itself).
+        if (_delegations[electionId][nullifier] != bytes32(0) && !_delegationRedeemed[electionId][nullifier]) {
+            revert VoteIsDelegated(electionId);
+        }
 
         uint256[] memory input = new uint256[](4);
         input[0] = uint256(election.voterRoot);
@@ -691,6 +736,215 @@ contract ZkVoting is Ownable {
         emit WeightedBallotCast(electionId, nullifier, choice, weight);
     }
 
+    /// @notice Lend one vote to another registered voter.
+    /// @dev Only for single-choice elections (`createElection`): the
+    ///   delegator proves membership with a proof whose fourth public
+    ///   input is the delegate's identity commitment — the same
+    ///   "fourth input is the statement payload" pattern the ballot
+    ///   functions use (choice, approval bitmask, packed ranking,
+    ///   bound choice-weight). A production circuit needs a
+    ///   delegation statement proving exactly that (see the README's
+    ///   honest-limitations section — the placeholder trusted-setup
+    ///   key already covers the whole verifier the same way).
+    ///   Delegation is allowed from creation until the voting window
+    ///   closes, so a voter can delegate before the window opens or
+    ///   mid-vote — but never after the vote is cast: the delegate
+    ///   redeems the delegation by casting, and a delegation that
+    ///   arrives after the delegate already voted stays redeemable
+    ///   only until the delegator revokes it (the delegate's nullifier
+    ///   is spent, so `castDelegatedVote` cannot run twice). The
+    ///   delegation spends NO nullifier yet: the delegator keeps the
+    ///   vote until redemption, and `revokeDelegation` hands it back.
+    ///   While a delegation stands, the delegator's direct ballot
+    ///   reverts (`VoteIsDelegated`) — one vote, one count, either
+    ///   through the delegate or directly, never both. Delegating
+    ///   twice without revoking reverts (`AlreadyDelegated`); the
+    ///   delegate must be a real commitment, never zero.
+    function delegateVote(
+        uint256 electionId,
+        bytes32 nullifier,
+        bytes32 delegateCommitment,
+        uint256[2] calldata proofA,
+        uint256[2][2] calldata proofB,
+        uint256[2] calldata proofC
+    ) external {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (election.finalized) revert AlreadyFinalized(electionId);
+        if (paused) revert VotingIsPaused();
+        if (election.mode != VotingMode.Single) revert WrongVotingMode(electionId);
+        if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
+        if (nullifier == bytes32(0)) revert ZeroNullifier();
+        if (delegateCommitment == bytes32(0)) revert InvalidDelegate();
+        if (nullifierRegistry.isSpent(electionId, nullifier)) {
+            revert BallotAlreadyCast(electionId, nullifier);
+        }
+        if (_delegations[electionId][nullifier] != bytes32(0)) revert AlreadyDelegated(electionId, nullifier);
+
+        uint256[] memory input = new uint256[](4);
+        input[0] = uint256(election.voterRoot);
+        input[1] = uint256(nullifier);
+        input[2] = electionId;
+        input[3] = uint256(delegateCommitment);
+        if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
+
+        _delegations[electionId][nullifier] = delegateCommitment;
+        emit VoteDelegated(electionId, nullifier, delegateCommitment);
+    }
+
+    /// @notice Take a lent-out vote back before the delegate redeems it.
+    /// @dev The delegator proves membership again — same proof shape
+    ///   as `delegateVote`, with a zero fourth input (no delegate) —
+    ///   then the record is deleted and the voter can vote directly
+    ///   again. Revoking a redeemed delegation reverts
+    ///   (`DelegationRedeemed`): the vote is already cast and the
+    ///   nullifier spent, so there is nothing left to take back.
+    ///   Revoking needs no window: it casts nothing, so the pause
+    ///   does not block it and it runs even after the window closes,
+    ///   as long as the election has not finalized. Revoking a vote
+    ///   that was never delegated reverts (`NoDelegation`).
+    function revokeDelegation(
+        uint256 electionId,
+        bytes32 nullifier,
+        uint256[2] calldata proofA,
+        uint256[2][2] calldata proofB,
+        uint256[2] calldata proofC
+    ) external {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (election.finalized) revert AlreadyFinalized(electionId);
+        if (nullifier == bytes32(0)) revert ZeroNullifier();
+        if (_delegations[electionId][nullifier] == bytes32(0)) revert NoDelegation(electionId, nullifier);
+        if (_delegationRedeemed[electionId][nullifier]) revert DelegationRedeemed(electionId, nullifier);
+
+        uint256[] memory input = new uint256[](4);
+        input[0] = uint256(election.voterRoot);
+        input[1] = uint256(nullifier);
+        input[2] = electionId;
+        input[3] = 0;
+        if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
+
+        delete _delegations[electionId][nullifier];
+        emit DelegationRevoked(electionId, nullifier);
+    }
+
+    /// @notice Cast one ballot for yourself plus every vote delegated to you.
+    /// @dev Only for single-choice elections. The delegate proves
+    ///   membership with a proof whose fourth public input binds the
+    ///   choice to their own commitment
+    ///   (`_bindChoiceDelegate`) — the proof covers exactly the
+    ///   (choice, delegate) pair being cast, so a proof made for one
+    ///   delegate cannot be replayed by another. Each listed
+    ///   delegator nullifier must hold a live delegation to this
+    ///   delegate's commitment, unredeemed: the loop marks it
+    ///   redeemed and spends the delegator's nullifier, so the
+    ///   delegator can neither vote directly nor be redeemed twice.
+    ///   The delegate's own ballot is chained and counted first,
+    ///   then each delegated ballot in list order, so the ballot
+    ///   chain and `totalVotes` stay sequential and the auditor's
+    ///   recomputation from `BallotCast` events still matches:
+    ///   every delegated ballot chains on its counted choice (not
+    ///   the bound proof input — the binding lives in the
+    ///   `DelegatedVotesCast` event and the delegation records).
+    ///   A delegation to the delegate's own nullifier reverts
+    ///   (`SelfDelegation`): self-delegation would count one voter
+    ///   twice. At least one delegator is required — a delegate with
+    ///   nothing to redeem casts with `castVote` instead — and the
+    ///   list is capped at `MAX_DELEGATED_PER_BALLOT` (redeem a
+    ///   larger delegation across several calls).
+    function castDelegatedVote(
+        uint256 electionId,
+        bytes32 nullifier,
+        bytes32 delegateCommitment,
+        bytes32[] calldata delegatorNullifiers,
+        uint256 choice,
+        uint256[2] calldata proofA,
+        uint256[2][2] calldata proofB,
+        uint256[2] calldata proofC
+    ) external {
+        Election storage election = _elections[electionId];
+        if (election.votingEnd == 0) revert ElectionNotFound(electionId);
+        if (election.cancelled) revert ElectionIsCancelled(electionId);
+        if (paused) revert VotingIsPaused();
+        if (election.mode != VotingMode.Single) revert WrongVotingMode(electionId);
+        if (block.timestamp < election.votingStart) revert VotingNotOpen(electionId);
+        if (block.timestamp > election.votingEnd) revert VotingClosed(electionId);
+        if (choice >= election.choices.length) revert InvalidChoice(choice);
+        if (nullifier == bytes32(0)) revert ZeroNullifier();
+        if (delegateCommitment == bytes32(0)) revert InvalidDelegate();
+        if (delegatorNullifiers.length == 0 || delegatorNullifiers.length > MAX_DELEGATED_PER_BALLOT) {
+            revert TooManyDelegatedBallots(delegatorNullifiers.length);
+        }
+
+        uint256[] memory input = new uint256[](4);
+        input[0] = uint256(election.voterRoot);
+        input[1] = uint256(nullifier);
+        input[2] = electionId;
+        input[3] = _bindChoiceDelegate(choice, delegateCommitment);
+        if (!election.verifier.verifyProof(proofA, proofB, proofC, input)) revert InvalidProof(electionId);
+
+        nullifierRegistry.spendNullifier(electionId, nullifier);
+        _chainBallot(election, electionId, nullifier, choice);
+        unchecked {
+            ++election.tallies[choice];
+            ++election.totalVotes;
+        }
+        emit BallotCast(electionId, nullifier, choice);
+
+        for (uint256 i = 0; i < delegatorNullifiers.length; ++i) {
+            bytes32 delegatorNullifier = delegatorNullifiers[i];
+            if (delegatorNullifier == bytes32(0)) revert ZeroNullifier();
+            if (delegatorNullifier == nullifier) revert SelfDelegation(electionId);
+            if (_delegations[electionId][delegatorNullifier] != delegateCommitment) {
+                revert WrongDelegate(electionId, delegatorNullifier);
+            }
+            if (_delegationRedeemed[electionId][delegatorNullifier]) {
+                revert DelegationRedeemed(electionId, delegatorNullifier);
+            }
+            _delegationRedeemed[electionId][delegatorNullifier] = true;
+            nullifierRegistry.spendNullifier(electionId, delegatorNullifier);
+            _chainBallot(election, electionId, delegatorNullifier, choice);
+            unchecked {
+                ++election.tallies[choice];
+                ++election.totalVotes;
+            }
+            emit BallotCast(electionId, delegatorNullifier, choice);
+        }
+        emit DelegatedVotesCast(electionId, nullifier, delegatorNullifiers.length);
+    }
+
+    /// @notice The delegate a nullifier's vote is lent to, or zero.
+    /// @dev A zero return means no outstanding delegation — either
+    ///   the voter never delegated, or they revoked it. A redeemed
+    ///   delegation still returns its delegate (see
+    ///   `delegationRedeemed`): the record is the audit trail.
+    function delegationOf(uint256 electionId, bytes32 nullifier) external view returns (bytes32) {
+        if (_elections[electionId].votingEnd == 0) revert ElectionNotFound(electionId);
+        return _delegations[electionId][nullifier];
+    }
+
+    /// @notice Whether a nullifier's delegation has been redeemed.
+    /// @dev False when there is no delegation at all — read
+    ///   `delegationOf` first to tell "never delegated" from
+    ///   "delegated, not yet redeemed".
+    function delegationRedeemed(uint256 electionId, bytes32 nullifier) external view returns (bool) {
+        if (_elections[electionId].votingEnd == 0) revert ElectionNotFound(electionId);
+        return _delegationRedeemed[electionId][nullifier];
+    }
+
+    /// @notice Bind a (choice, delegate) pair into one field element.
+    /// @dev The fourth public input of a delegated ballot's proof:
+    ///   the keccak256 hash of the pair, reduced modulo the alt_bn128
+    ///   scalar field so it is always a valid field element for
+    ///   `Groth16Verifier` — the same construction as
+    ///   `_bindChoiceWeight`. The off-chain tool mirrors this exactly
+    ///   (see `tools/voter_tool.py: bind_choice_delegate`).
+    function _bindChoiceDelegate(uint256 choice, bytes32 delegateCommitment) internal pure returns (uint256) {
+        return uint256(keccak256(abi.encode(choice, delegateCommitment))) % SCALAR_FIELD;
+    }
+
     /// @notice Bind a (choice, weight) pair into one field element.
     /// @dev The fourth public input of a weighted ballot's proof: the
     ///   keccak256 hash of the pair, reduced modulo the alt_bn128
@@ -820,8 +1074,11 @@ contract ZkVoting is Ownable {
     ///   the packed encoding is unambiguous. `voteData` is the
     ///   ballot's fourth public input (choice, approval bitmask,
     ///   packed ranking, or bound choice-weight value), so the step
-    ///   commits to exactly what the proof bound the ballot to. The
-    ///   off-chain tool mirrors this exactly (see
+    ///   commits to exactly what the proof bound the ballot to — with
+    ///   one exception: a delegated ballot chains on its counted
+    ///   choice (see `castDelegatedVote`), because the auditor
+    ///   recomputes the chain from `BallotCast` events, which carry
+    ///   only the choice. The off-chain tool mirrors this exactly (see
     ///   `tools/voter_tool.py: compute_ballot_chain_step`).
     function computeBallotChainStep(bytes32 prevHead, bytes32 nullifier, uint256 voteData)
         public
