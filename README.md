@@ -34,6 +34,7 @@ a counter.
 - [x] Turnout stats (registered-voter count, turnoutOf, leaderOf, fuzz + demo step 18 + operator script + stats CLI + audit check 12)
 - [x] Vote delegation (delegateVote, revokeDelegation, castDelegatedVote, fuzz + demo step 19 + tooling mirror)
 - [x] Multi-winner top-k (`topWinners` ranks the top k choices by tally in any mode, fuzz + tooling mirror + demo step 20)
+- [x] Election archive (one self-contained JSON file per election — export + ballots + voter commitments, manifest-sealed, verifiable offline from public data)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md) and re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -546,6 +547,27 @@ ranking off-chain from an export. Demo step 20 elects a 3-seat
 council from five candidates (Deimos 3, Ares 2, Phobos 2) and
 reads the ranking live before finalization and again after it.
 
+## Election archive (done)
+
+After finalization, `tools/voter_tool.py archive` bundles one
+election into a single self-contained JSON file: the result export,
+the ballot list and the voter commitments, sealed with a keccak256
+manifest over the canonical JSON of the three parts. The archive
+carries public data only — voter secrets and nullifier secrets are
+never copied in, so the file is safe to publish — and
+`verify-archive` re-checks it from public data alone: manifest,
+tallies, total, winner, finalization, duplicates, choice range,
+voter root (weighted leaves in weighted mode), attestation hash and
+ballot-chain head when the export anchors them, quorum and
+registered-voter count when the export declares them. A tampered
+archive fails even when each part still looks well-formed on its
+own. One check an archive cannot do: whether every ballot came
+from a registered voter, which needs the nullifier secrets — that
+stays with `audit-results` and the authority's private voter set.
+Fifteen pytest tests cover the round trip, weighted mode, every
+tamper case and the CLI exit codes; a committed example lives in
+`tools/fixtures/election-archive.example.json`.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
@@ -670,7 +692,7 @@ voter-root fix (8), results attestation (12), ballot chain (11), export results 
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
 election discovery (7), challenge window (12), turnout stats (13),
 vote delegation (23), multi-winner top-k (14), system invariants (29, stateful fuzz:
-256 runs x depth 100); plus 96 pytest tests for the Python tooling.
+256 runs x depth 100); plus 111 pytest tests for the Python tooling.
 
 ## License
 
