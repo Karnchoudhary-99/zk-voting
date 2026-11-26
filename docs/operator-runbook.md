@@ -142,6 +142,24 @@ ELECTION_ID=<id> CHALLENGE_PERIOD=86400 \
   ZKVOTING=0x... forge script script/SetChallengePeriod.s.sol
 ```
 
+If dashboards should report turnout, declare the voter count now
+with `setRegisteredVoterCount(electionId, count)` — owner-only, only
+before the voting window opens, `0` means undeclared. Declare it
+from the voter set the root was actually built over: the contract
+cannot count a Merkle root's leaves, so the count is your word, and
+an understated count reports turnout over 100% rather than being
+capped — the overrun is the visible signal the declaration was
+wrong. The count never gates voting or finalization, so a wrong
+count can only misstate the stat. Read turnout live any time with
+`turnoutOf(electionId)` (ballots cast, declared count, basis
+points) and the race with `leaderOf(electionId)` (leader, its votes,
+the runner-up, the margin):
+
+```sh
+ELECTION_ID=<id> REGISTERED_VOTERS=3 \
+  ZKVOTING=0x... forge script script/SetRegisteredVoterCount.s.sol
+```
+
 ## 4. Voting opens
 
 Voters cast ballots with `castVote(electionId, nullifier, choice,
@@ -262,15 +280,17 @@ python3 tools/voter_tool.py audit-results \
 
 The audit recomputes the tally from the ballots and checks it against
 the exported on-chain result, the voter root against the voter set,
-and every ballot's nullifier against a registered voter (11 checks,
+and every ballot's nullifier against a registered voter (12 checks,
 exit non-zero on any failure — the 9th is the quorum check: the
 recomputed total must meet the quorum the export carries — the 10th
 is the attestation check: the hash recomputed from the exported
 fields must match the on-chain anchor, when the election was
-attested — and the 11th is the ballot-chain check: the head
+attested — the 11th is the ballot-chain check: the head
 recomputed from the ballot list, in cast order, must match the
 `ballot_chain_head` the export carries, when the election has
-ballots). A failed audit does not say which side
+ballots — and the 12th is the registered-voter check: the
+`registered_voters` the export carries must match the voter set,
+when the election declared one). A failed audit does not say which side
 is wrong — the export, the ballot list, or the voter set — only that
 they disagree: stop, find the mismatch, and do not publish until it
 passes. The quick tally-only check (`audit --ballots ballots.json
@@ -289,11 +309,25 @@ not weight, toward the total and the quorum), and the exported
 voter root must be the Merkle root of the weighted leaves — a root
 over bare commitments fails the audit, exactly as it should.
 
+For the public report, print the turnout and race stats from the
+same export (recomputed from the ballots, never trusting the
+export's tallies):
+
+```sh
+python3 tools/voter_tool.py stats \
+  --results exports/election-<id>-results.json \
+  --ballots exports/election-<id>-ballots.json \
+  --voters <voter-set.json> --election-id <id>
+# -> ballots cast, registered voters, turnout in basis points and
+#    percent, per-choice votes and shares, leader and margin, quorum.
+```
+
 ## 7. Re-run an election (clone)
 
 A finished or cancelled election can be re-run without retyping
 its configuration: `cloneElection` copies the source's choices,
-voter root, pinned verifier, mode, quorum and challenge period into
+voter root, pinned verifier, mode, quorum, challenge period and
+registered-voter count into
 a fresh election with a new title and window. The clone starts empty — zero tallies,
 no ballots, its own ballot-chain genesis — so the re-run never
 inherits the source's votes, and voters who voted in the source can
@@ -305,8 +339,8 @@ SOURCE_ID=1 TITLE="Best Mars Rover - rerun" \
   VOTING_START_HOURS=0 VOTING_DURATION_HOURS=24 \
   ZKVOTING=0x... forge script script/CloneElection.s.sol
 # -> prints the clone's id and its copied config; check the quorum,
-#    verifier, mode and challenge period match the source before
-#    anyone votes in it.
+#    verifier, mode, challenge period and registered-voter count
+#    match the source before anyone votes in it.
 ```
 
 Without `ZKVOTING` the script deploys a fresh system, runs a
