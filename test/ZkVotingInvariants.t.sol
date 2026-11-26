@@ -43,6 +43,10 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///   - quorums: each election's on-chain quorum always matches the
 ///     ghost quorum, and a finalized election always met its quorum
 ///     (finalize reverts while turnout is short).
+///   - challenge windows: each election's on-chain challenge period
+///     always matches the ghost period, and a finalized election was
+///     only finalized at or after `votingEnd + challengePeriod`
+///     (finalize reverts while the cooling-off window is open).
 ///   - voting modes: each election's on-chain mode always matches the
 ///     ghost mode — the mode is fixed at creation and never changes,
 ///     so a ballot can never be counted under the wrong rules.
@@ -67,9 +71,9 @@ import {ZkVotingHandler} from "./ZkVotingHandler.sol";
 ///     casts a ballot the contract would revert on — and no ballot
 ///     is ever counted while paused.
 ///   - election cloning: every clone's configuration (choices, voter
-///     root, pinned verifier, mode, quorum) always matches its
-///     source's, so a re-run starts from exactly the same rules —
-///     while its tallies stay independent of the source's.
+///     root, pinned verifier, mode, quorum, challenge period) always
+///     matches its source's, so a re-run starts from exactly the same
+///     rules — while its tallies stay independent of the source's.
 contract ZkVotingInvariantsTest is Test {
     ZkVotingHandler internal handler;
 
@@ -283,6 +287,21 @@ contract ZkVotingInvariantsTest is Test {
         }
     }
 
+    /// @notice Every election's on-chain challenge period matches the ghost period.
+    /// @dev The period is 0 at creation and may only change before the
+    ///   window opens, so the ghost tracks every legal change; any
+    ///   drift means the contract changed a period it should have frozen.
+    function invariant_challengePeriodMatchesGhost() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            assertEq(
+                handler.voting().challengePeriodOf(id),
+                handler.ghostChallengePeriod(id),
+                "on-chain challenge period != ghost challenge period"
+            );
+        }
+    }
+
     /// @notice Every election's on-chain mode matches the ghost mode.
     /// @dev The mode is fixed at creation and the contract exposes no
     ///   way to change it, so any drift means a ballot was counted
@@ -306,6 +325,24 @@ contract ZkVotingInvariantsTest is Test {
             if (!handler.ghostFinalized(id)) continue;
             assertGe(handler.ghostTotalVotes(id), handler.ghostQuorum(id), "finalized election below quorum");
             assertTrue(handler.voting().quorumMet(id), "finalized election reports quorum unmet");
+        }
+    }
+
+    /// @notice A finalized election waited out its challenge window.
+    /// @dev `finalize` reverts while `block.timestamp < votingEnd +
+    ///   challengePeriod`, so the only way an election finalizes is
+    ///   at or after that time — the handler records the finalize
+    ///   timestamp in the ghost, and this invariant checks it against
+    ///   the election's (possibly extended) end plus its period.
+    function invariant_finalizedElectionsWaitedChallengeWindow() public view {
+        uint256 elections = handler.electionsCreated();
+        for (uint256 id = 1; id <= elections; ++id) {
+            if (!handler.ghostFinalized(id)) continue;
+            assertGe(
+                handler.ghostFinalizedAt(id),
+                handler.electionVotingEnd(id) + handler.ghostChallengePeriod(id),
+                "finalized election did not wait out its challenge window"
+            );
         }
     }
 
@@ -391,16 +428,17 @@ contract ZkVotingInvariantsTest is Test {
     /// @notice Every clone's configuration matches what its source
     ///   held at clone time.
     /// @dev The clone copies choices, voter root, pinned verifier,
-    ///   mode and quorum — but only at the moment of cloning. Either
-    ///   election may change its own quorum, root or verifier
-    ///   afterwards (before its window opens), so comparing the
-    ///   clone against the source's *live* values would be wrong:
-    ///   a `setQuorum` on the source after cloning must not fail the
-    ///   run. The handler therefore snapshots the source's config at
-    ///   clone time, and this invariant compares the clone's on-chain
-    ///   config against the snapshot (the mutators keep the snapshot
-    ///   in step when the clone itself is the one changed). Choices
-    ///   and mode can never change, so those are compared live.
+    ///   mode, quorum and challenge period — but only at the moment of
+    ///   cloning. Either election may change its own quorum, root,
+    ///   verifier or challenge period afterwards (before its window
+    ///   opens), so comparing the clone against the source's *live*
+    ///   values would be wrong: a `setQuorum` on the source after
+    ///   cloning must not fail the run. The handler therefore
+    ///   snapshots the source's config at clone time, and this
+    ///   invariant compares the clone's on-chain config against the
+    ///   snapshot (the mutators keep the snapshot in step when the
+    ///   clone itself is the one changed). Choices and mode can never
+    ///   change, so those are compared live.
     ///   Tallies are deliberately not compared here: the clone
     ///   starts empty and its votes are its own (the tally invariant
     ///   already pins those).
@@ -420,6 +458,11 @@ contract ZkVotingInvariantsTest is Test {
             }
             assertEq(
                 handler.voting().quorumOf(id), handler.cloneQuorumSnapshot(id), "clone quorum != quorum at clone time"
+            );
+            assertEq(
+                handler.voting().challengePeriodOf(id),
+                handler.cloneChallengeSnapshot(id),
+                "clone challenge period != period at clone time"
             );
             (,, bytes32 cloneRoot,,,,,,,) = handler.voting().getElection(id);
             assertEq(cloneRoot, handler.cloneRootSnapshot(id), "clone voter root != root at clone time");
