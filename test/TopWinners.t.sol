@@ -95,17 +95,29 @@ contract TopWinnersTest is Test {
         assertEq(winners[0], winner);
     }
 
-    function test_topWinnersFullRankingOrdersAllChoices() public {
+    function test_topWinnersTieBreakGoesToEarliestChoice() public {
         uint256 id = _createApprovalElection();
-        voting.castApprovalVote(id, nullifier1, 5, proofA, proofB, proofC);
-        voting.castApprovalVote(id, nullifier2, 6, proofA, proofB, proofC);
-        voting.castApprovalVote(id, nullifier3, 1, proofA, proofB, proofC);
-        (uint256[] memory winners, uint256[] memory votes) = voting.topWinners(id, 3);
+        // Every voter approves everything: a three-way tie at 3.
+        voting.castApprovalVote(id, nullifier1, 7, proofA, proofB, proofC);
+        voting.castApprovalVote(id, nullifier2, 7, proofA, proofB, proofC);
+        voting.castApprovalVote(id, nullifier3, 7, proofA, proofB, proofC);
+        (uint256[] memory winners, uint256[] memory votes) = voting.topWinners(id, 2);
         assertEq(winners[0], 0);
-        assertEq(winners[1], 2);
-        assertEq(winners[2], 1);
+        assertEq(winners[1], 1);
+        assertEq(votes[0], 3);
+        assertEq(votes[1], 3);
+    }
+
+    function test_topWinnersTieAtTheCutoffGoesToEarliestChoice() public {
+        uint256 id = _createApprovalElection();
+        // Red 2, Blue 1, Green 1 — the tie for the last seat goes to Blue.
+        voting.castApprovalVote(id, nullifier1, 3, proofA, proofB, proofC);
+        voting.castApprovalVote(id, nullifier2, 1, proofA, proofB, proofC);
+        voting.castApprovalVote(id, nullifier3, 4, proofA, proofB, proofC);
+        (uint256[] memory winners, uint256[] memory votes) = voting.topWinners(id, 2);
+        assertEq(winners[0], 0);
+        assertEq(winners[1], 1);
         assertEq(votes[0], 2);
-        assertEq(votes[1], 2);
-        assertEq(votes[2], 1);
+        assertEq(votes[1], 1);
     }
 }
