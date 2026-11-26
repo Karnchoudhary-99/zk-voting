@@ -95,6 +95,20 @@ contract TopWinnersTest is Test {
         assertEq(winners[0], winner);
     }
 
+    function test_topWinnersFullRankingOrdersAllChoices() public {
+        uint256 id = _createApprovalElection();
+        voting.castApprovalVote(id, nullifier1, 5, proofA, proofB, proofC);
+        voting.castApprovalVote(id, nullifier2, 6, proofA, proofB, proofC);
+        voting.castApprovalVote(id, nullifier3, 1, proofA, proofB, proofC);
+        (uint256[] memory winners, uint256[] memory votes) = voting.topWinners(id, 3);
+        assertEq(winners[0], 0);
+        assertEq(winners[1], 2);
+        assertEq(winners[2], 1);
+        assertEq(votes[0], 2);
+        assertEq(votes[1], 2);
+        assertEq(votes[2], 1);
+    }
+
     function test_topWinnersTieBreakGoesToEarliestChoice() public {
         uint256 id = _createApprovalElection();
         // Every voter approves everything: a three-way tie at 3.
