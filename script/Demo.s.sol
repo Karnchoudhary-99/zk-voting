@@ -92,6 +92,14 @@ import {ZkVoting} from "../src/ZkVoting.sol";
 ///      the tie. `turnoutOf` reports 2 of 3 (6666 bps) and
 ///      `leaderOf` reports Red ahead by 0 — the same stats
 ///      `tools/voter_tool.py stats` prints from the export.
+///   19. vote delegation: a twelfth election runs four voters —
+///      voters 2 and 4 lend their votes to voter 1, voter 3 lends
+///      theirs and then revokes it to vote Blue directly instead,
+///      voter 2's direct ballot is rejected while the loan stands,
+///      and voter 1 redeems both delegations in one ballot for Red.
+///      The election finalizes Red 3, Blue 1 from 4 ballots, and
+///      the ballot chain is checked against a recomputation from
+///      the pure helpers, delegated ballots included.
 ///
 ///   Usage (simulation, no broadcast):
 ///     forge script script/Demo.s.sol
@@ -107,6 +115,7 @@ contract Demo is Script {
     uint256 internal constant CLONE_ELECTION_ID = 9;
     uint256 internal constant CHALLENGE_ELECTION_ID = 10;
     uint256 internal constant STATS_ELECTION_ID = 11;
+    uint256 internal constant DELEGATION_ELECTION_ID = 12;
 
     uint256[2] internal proofA = [uint256(1), uint256(2)];
     uint256[2][2] internal proofB = [
@@ -241,6 +250,11 @@ contract Demo is Script {
         // Turnout stats: an eleventh election declares its voter
         // count, runs two ballots, and reports turnout + leader.
         _turnoutDemo(voting, nullifiers, voterRoot);
+
+        // Vote delegation: a twelfth election runs four voters —
+        // two lend their votes to voter 1, one revokes and votes
+        // directly, and voter 1 redeems both loans in one ballot.
+        _delegationDemo(voting, nullifiers);
 
         vm.stopBroadcast();
     }
@@ -875,5 +889,112 @@ contract Demo is Script {
             total = tot;
         }
         return voting.computeAttestationHash(electionId, mode, root, tallies, total, winner, quorum);
+    }
+
+    /// @notice Vote delegation: a twelfth election over four voters.
+    /// @dev Voters 2 and 4 lend their votes to voter 1; voter 3
+    ///   lends theirs and then revokes it to vote Blue directly;
+    ///   voter 2's direct ballot is rejected while the loan stands,
+    ///   and voter 1 redeems both delegations in one ballot for Red.
+    ///   The finalize half (chain check + finalize + prints) lives
+    ///   in `_delegationFinalize`, split out like the other steps:
+    ///   holding the delegation locals and the results tuple in one
+    ///   function overflows the EVM stack.
+    function _delegationDemo(ZkVoting voting, NullifierRegistry nullifiers) internal {
+        bytes32[] memory four = new bytes32[](4);
+        four[0] = Identity.computeCommitment(0xA11CE, 0xB001);
+        four[1] = Identity.computeCommitment(0xB0B5, 0xB002);
+        four[2] = Identity.computeCommitment(0xCAFE, 0xB003);
+        four[3] = Identity.computeCommitment(0xD00D, 0xB004);
+        bytes32 fourRoot = Merkle.computeRoot(four);
+
+        string[] memory delegationChoices = new string[](2);
+        delegationChoices[0] = "Red Rover";
+        delegationChoices[1] = "Blue Rover";
+        uint256 delegationId = voting.createElection(
+            "Best Mars Rover - delegation",
+            delegationChoices,
+            fourRoot,
+            IVerifier(address(0)),
+            block.timestamp,
+            block.timestamp + 1 hours,
+            block.timestamp + 2 hours
+        );
+        console.log("delegation election:   ", delegationId);
+        require(delegationId == DELEGATION_ELECTION_ID, "demo: delegation election id drifted");
+
+        bytes32 delegateCommitment = four[0];
+        bytes32 nullifier2 = Identity.computeNullifier(0xB002, DELEGATION_ELECTION_ID);
+        bytes32 nullifier3 = Identity.computeNullifier(0xB003, DELEGATION_ELECTION_ID);
+        bytes32 nullifier4 = Identity.computeNullifier(0xB004, DELEGATION_ELECTION_ID);
+
+        // Voters 2 and 3 lend their votes to voter 1 before the
+        // window opens; voter 3 changes their mind and revokes.
+        voting.delegateVote(DELEGATION_ELECTION_ID, nullifier2, delegateCommitment, proofA, proofB, proofC);
+        voting.delegateVote(DELEGATION_ELECTION_ID, nullifier3, delegateCommitment, proofA, proofB, proofC);
+        require(
+            voting.delegationOf(DELEGATION_ELECTION_ID, nullifier2) == delegateCommitment,
+            "demo: delegation was not recorded"
+        );
+        voting.revokeDelegation(DELEGATION_ELECTION_ID, nullifier3, proofA, proofB, proofC);
+        require(
+            voting.delegationOf(DELEGATION_ELECTION_ID, nullifier3) == bytes32(0),
+            "demo: revocation did not clear the delegation"
+        );
+        console.log("delegations recorded:  2 (1 revoked)");
+
+        vm.warp(block.timestamp + 1 hours);
+
+        // Voter 2's direct ballot is rejected while the loan stands.
+        try voting.castVote(DELEGATION_ELECTION_ID, nullifier2, 1, proofA, proofB, proofC) {
+            console.log("ERROR: lent-out vote was cast directly");
+        } catch {
+            console.log("lent-out vote rejected: vote is delegated");
+        }
+
+        // Voter 4 lends theirs mid-window, then voter 1 redeems
+        // both loans in one ballot for Red.
+        voting.delegateVote(DELEGATION_ELECTION_ID, nullifier4, delegateCommitment, proofA, proofB, proofC);
+        bytes32[] memory delegators = new bytes32[](2);
+        delegators[0] = nullifier2;
+        delegators[1] = nullifier4;
+        bytes32 nullifier1 = Identity.computeNullifier(0xB001, DELEGATION_ELECTION_ID);
+        voting.castDelegatedVote(
+            DELEGATION_ELECTION_ID, nullifier1, delegateCommitment, delegators, 0, proofA, proofB, proofC
+        );
+        require(voting.delegationRedeemed(DELEGATION_ELECTION_ID, nullifier2), "demo: delegation was not redeemed");
+        console.log("delegated ballots:     ", nullifiers.spentCount(DELEGATION_ELECTION_ID));
+
+        // Voter 3 votes Blue directly with the vote they took back.
+        voting.castVote(DELEGATION_ELECTION_ID, nullifier3, 1, proofA, proofB, proofC);
+
+        _delegationFinalize(voting);
+    }
+
+    /// @notice Delegation finalize half: the ballot chain is checked
+    ///   against a recomputation from the pure helpers (delegate Red,
+    ///   delegator Red, delegator Red, voter 3 Blue — each delegated
+    ///   ballot chains on its counted choice), then the election
+    ///   finalizes Red 3, Blue 1.
+    function _delegationFinalize(ZkVoting voting) internal {
+        bytes32 head = voting.computeBallotChainGenesis(DELEGATION_ELECTION_ID);
+        head = voting.computeBallotChainStep(head, Identity.computeNullifier(0xB001, DELEGATION_ELECTION_ID), 0);
+        head = voting.computeBallotChainStep(head, Identity.computeNullifier(0xB002, DELEGATION_ELECTION_ID), 0);
+        head = voting.computeBallotChainStep(head, Identity.computeNullifier(0xB004, DELEGATION_ELECTION_ID), 0);
+        head = voting.computeBallotChainStep(head, Identity.computeNullifier(0xB003, DELEGATION_ELECTION_ID), 1);
+        require(voting.ballotChainHeadOf(DELEGATION_ELECTION_ID) == head, "demo: delegation chain drifted");
+        console.log("delegation chain:      ok");
+
+        vm.warp(block.timestamp + 1 hours + 1);
+        voting.finalize(DELEGATION_ELECTION_ID);
+        (uint256[] memory tallies, uint256 total, uint256 winner, bool finalized) =
+            voting.results(DELEGATION_ELECTION_ID);
+        console.log("delegation tally Red:  ", tallies[0]);
+        console.log("delegation tally Blue: ", tallies[1]);
+        console.log("delegation total:      ", total);
+        console.log("delegation winner:     ", winner);
+        console.log("delegation finalized:  ", finalized);
+        require(tallies[0] == 3 && tallies[1] == 1 && total == 4, "demo: delegation tally drifted");
+        require(winner == 0, "demo: delegation winner should be Red");
     }
 }

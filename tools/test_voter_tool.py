@@ -23,6 +23,7 @@ from voter_tool import (  # noqa: E402
     audit_results,
     ballot_vote_data,
     bind_choice_weight,
+    bind_choice_delegate,
     compute_attestation_hash,
     compute_ballot_chain,
     compute_ballot_chain_genesis,
@@ -1158,6 +1159,40 @@ def test_bind_choice_weight_vectors_and_field_bound():
     assert bind_choice_weight(0, 3) != bind_choice_weight(0, 2)
     with pytest.raises(ValueError, match="weight must be"):
         bind_choice_weight(0, 0)
+
+
+def test_bind_choice_delegate_vectors_and_field_bound():
+    # Recomputed from the primitives (keccak of abi.encode(choice,
+    # commitment), reduced mod the scalar field) — the same layout
+    # ZkVoting._bindChoiceDelegate uses, so this pins the Python
+    # mirror to the contract without calling the function itself.
+    expected_0 = (
+        int.from_bytes(
+            keccak256((0).to_bytes(32, "big") + COMMITMENTS[0]), "big"
+        ) % SCALAR_FIELD
+    )
+    assert bind_choice_delegate(0, COMMITMENTS[0]) == expected_0
+    # The bound value is always a valid scalar-field element.
+    assert bind_choice_delegate(0, COMMITMENTS[0]) < SCALAR_FIELD
+    assert bind_choice_delegate(1, COMMITMENTS[1]) < SCALAR_FIELD
+    # Same choice, different delegate binds a different input; same
+    # delegate, different choice too.
+    assert bind_choice_delegate(0, COMMITMENTS[0]) != bind_choice_delegate(0, COMMITMENTS[1])
+    assert bind_choice_delegate(0, COMMITMENTS[0]) != bind_choice_delegate(1, COMMITMENTS[0])
+    with pytest.raises(ValueError, match="choice must be"):
+        bind_choice_delegate(-1, COMMITMENTS[0])
+    with pytest.raises(ValueError, match="32 bytes"):
+        bind_choice_delegate(0, COMMITMENTS[0][:16])
+
+
+def test_cli_bind_choice_delegate(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    out = _run_cli(
+        "bind-choice-delegate", "--choice", "0",
+        "--delegate-commitment", "0x" + COMMITMENTS[0].hex(), cwd=repo,
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == str(bind_choice_delegate(0, COMMITMENTS[0]))
 
 
 def test_generate_voter_set_weights():

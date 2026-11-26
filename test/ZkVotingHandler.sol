@@ -61,6 +61,15 @@ contract ZkVotingHandler is Test {
     mapping(uint256 => uint256) public electionVotingStart;
     /// @notice electionId => voting window end.
     mapping(uint256 => uint256) public electionVotingEnd;
+    /// @notice electionId => nullifier => delegate commitment (ghost
+    ///   copy of `ZkVoting._delegations`). Zero means no outstanding
+    ///   delegation — never delegated, or revoked after delegating.
+    mapping(uint256 => mapping(bytes32 => bytes32)) public ghostDelegation;
+    /// @notice electionId => nullifier => redeemed (ghost copy of
+    ///   `ZkVoting._delegationRedeemed`). A redeemed delegation's
+    ///   nullifier is spent, so the delegator can neither vote nor
+    ///   revoke afterwards.
+    mapping(uint256 => mapping(bytes32 => bool)) public ghostDelegationRedeemed;
     /// @notice electionId => cancelled (ghost copy).
     mapping(uint256 => bool) public ghostCancelled;
     /// @notice electionId => total votes frozen at cancel time.
@@ -360,6 +369,12 @@ contract ZkVotingHandler is Test {
         if (!_inSnapshot(electionId, commitment)) return;
         bytes32 nullifier = identityNullifier(i, electionId);
         if (ghostSpent[electionId][nullifier]) return;
+        // A lent-out vote cannot be cast directly until the delegation
+        // is revoked (or redeemed, after which the nullifier is spent
+        // and the check above already returns).
+        if (ghostDelegation[electionId][nullifier] != bytes32(0) && !ghostDelegationRedeemed[electionId][nullifier]) {
+            return;
+        }
         voting.castVote(electionId, nullifier, choice, proofA, proofB, proofC);
         ghostTallies[electionId][choice] += 1;
         ghostTotalVotes[electionId] += 1;
@@ -368,6 +383,142 @@ contract ZkVotingHandler is Test {
         ghostSpent[electionId][nullifier] = true;
         ghostSpentCount[electionId] += 1;
         electionSpentList[electionId].push(nullifier);
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Lend one pooled identity's vote to another pooled identity.
+    /// @dev No-op unless the election exists, is a single-choice election
+    ///   that has not finalized or been cancelled, the contract is not
+    ///   paused, the window has not closed, the verifier is accepting,
+    ///   and the delegator is in the election's snapshot with an
+    ///   unspent nullifier and no outstanding delegation. The delegate
+    ///   must be in the snapshot too: the contract cannot check that
+    ///   (it holds no Merkle proof for the delegate), so the fuzz only
+    ///   ever delegates to a registered voter — a delegation to an
+    ///   unregistered commitment can never be redeemed in production
+    ///   and must be revoked instead (see the README's limitations).
+    ///   Delegating to yourself is allowed here — only redeeming your
+    ///   own delegation is rejected, by the contract, so the fuzz
+    ///   exercises that guard through the unit tests instead.
+    function delegateVote(uint256 electionSeed, uint256 identitySeed, uint256 delegateSeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (electionSeed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (ghostPaused) return;
+        if (ghostIsApproval[electionId] || ghostIsRanked[electionId] || ghostIsWeighted[electionId]) return;
+        if (block.timestamp > electionVotingEnd[electionId]) return;
+        bool accepting = ghostUsesVerifierB[electionId] ? verifierB.accept() : verifier.accept();
+        if (!accepting) return;
+        uint256 i = identitySeed % IDENTITY_COUNT;
+        bytes32 commitment = identityCommitment(i);
+        if (!_inSnapshot(electionId, commitment)) return;
+        bytes32 nullifier = identityNullifier(i, electionId);
+        if (ghostSpent[electionId][nullifier]) return;
+        if (ghostDelegation[electionId][nullifier] != bytes32(0)) return;
+        uint256 j = delegateSeed % IDENTITY_COUNT;
+        bytes32 delegateCommitment = identityCommitment(j);
+        if (!_inSnapshot(electionId, delegateCommitment)) return;
+        voting.delegateVote(electionId, nullifier, delegateCommitment, proofA, proofB, proofC);
+        ghostDelegation[electionId][nullifier] = delegateCommitment;
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Take a lent-out vote back before the delegate redeems it.
+    /// @dev No-op unless the election exists and has not finalized or
+    ///   been cancelled, the verifier is accepting, and the identity
+    ///   holds a live (unredeemed) delegation. Revoking needs no
+    ///   window and ignores the pause — it casts nothing — so the
+    ///   handler mirrors the contract and checks neither.
+    function revokeDelegation(uint256 electionSeed, uint256 identitySeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (electionSeed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        bool accepting = ghostUsesVerifierB[electionId] ? verifierB.accept() : verifier.accept();
+        if (!accepting) return;
+        uint256 i = identitySeed % IDENTITY_COUNT;
+        bytes32 nullifier = identityNullifier(i, electionId);
+        if (ghostDelegation[electionId][nullifier] == bytes32(0)) return;
+        if (ghostDelegationRedeemed[electionId][nullifier]) return;
+        voting.revokeDelegation(electionId, nullifier, proofA, proofB, proofC);
+        ghostDelegation[electionId][nullifier] = bytes32(0);
+        unchecked {
+            ++actionsTaken;
+        }
+    }
+
+    /// @notice Cast one ballot for a pooled identity plus every vote delegated to them.
+    /// @dev Same guards as `castVote`, plus the delegate must carry at
+    ///   least one live delegation. Up to three delegators are redeemed
+    ///   per call (the contract caps at 32; three keeps the fuzz
+    ///   moving while still exercising multi-vote redemption). The
+    ///   ghost mirrors the on-chain order — the delegate's ballot
+    ///   first, then each delegated ballot — so the tally, total,
+    ///   spent-nullifier and ballot-chain invariants all stay exact.
+    ///   A self-delegation (the delegate lent their own vote to
+    ///   themselves) is skipped, not redeemed: the contract rejects
+    ///   redeeming your own nullifier, so the fuzz leaves that
+    ///   delegation standing for a later revoke.
+    function castDelegatedVote(uint256 electionSeed, uint256 identitySeed, uint256 choiceSeed) public {
+        if (electionsCreated == 0) return;
+        uint256 electionId = 1 + (electionSeed % electionsCreated);
+        if (ghostFinalized[electionId]) return;
+        if (ghostCancelled[electionId]) return;
+        if (ghostPaused) return;
+        if (ghostIsApproval[electionId] || ghostIsRanked[electionId] || ghostIsWeighted[electionId]) return;
+        if (block.timestamp < electionVotingStart[electionId] || block.timestamp > electionVotingEnd[electionId]) {
+            return;
+        }
+        bool accepting = ghostUsesVerifierB[electionId] ? verifierB.accept() : verifier.accept();
+        if (!accepting) return;
+        uint256 i = identitySeed % IDENTITY_COUNT;
+        bytes32 commitment = identityCommitment(i);
+        if (!_inSnapshot(electionId, commitment)) return;
+        bytes32 nullifier = identityNullifier(i, electionId);
+        if (ghostSpent[electionId][nullifier]) return;
+        bytes32[] memory delegators = new bytes32[](3);
+        uint256 count;
+        for (uint256 k = 0; k < IDENTITY_COUNT && count < 3; ++k) {
+            bytes32 delegatorNullifier = identityNullifier(k, electionId);
+            if (delegatorNullifier == nullifier) continue;
+            if (ghostDelegation[electionId][delegatorNullifier] != commitment) continue;
+            if (ghostDelegationRedeemed[electionId][delegatorNullifier]) continue;
+            if (ghostSpent[electionId][delegatorNullifier]) continue;
+            delegators[count] = delegatorNullifier;
+            unchecked {
+                ++count;
+            }
+        }
+        if (count == 0) return;
+        bytes32[] memory callList = new bytes32[](count);
+        for (uint256 k = 0; k < count; ++k) {
+            callList[k] = delegators[k];
+        }
+        uint256 choice = choiceSeed % ghostChoiceCount[electionId];
+        voting.castDelegatedVote(electionId, nullifier, commitment, callList, choice, proofA, proofB, proofC);
+        ghostBallotChainHead[electionId] =
+            voting.computeBallotChainStep(ghostBallotChainHead[electionId], nullifier, choice);
+        ghostTallies[electionId][choice] += 1;
+        ghostTotalVotes[electionId] += 1;
+        ghostSpent[electionId][nullifier] = true;
+        ghostSpentCount[electionId] += 1;
+        electionSpentList[electionId].push(nullifier);
+        for (uint256 k = 0; k < count; ++k) {
+            bytes32 delegatorNullifier = callList[k];
+            ghostDelegationRedeemed[electionId][delegatorNullifier] = true;
+            ghostBallotChainHead[electionId] =
+                voting.computeBallotChainStep(ghostBallotChainHead[electionId], delegatorNullifier, choice);
+            ghostTallies[electionId][choice] += 1;
+            ghostTotalVotes[electionId] += 1;
+            ghostSpent[electionId][delegatorNullifier] = true;
+            ghostSpentCount[electionId] += 1;
+            electionSpentList[electionId].push(delegatorNullifier);
+        }
         unchecked {
             ++actionsTaken;
         }

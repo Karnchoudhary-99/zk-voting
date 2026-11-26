@@ -220,7 +220,7 @@ the weighted ballots from `WeightedBallotCast` for the audit.
   start over at step 3 with a new election id.
 - **Emergency pause** (verifier bug, bad circuit deployment, or a
   compromised operator key discovered mid-vote): `pause()` halts
-  ballot casting across *every* election at once — all four cast
+  ballot casting across *every* election at once — all five cast
   functions revert while paused, and no ballot is accepted anywhere.
   Nothing already cast is touched, and finalize, cancel, extend and
   attest keep working while paused, so triage the problem first
@@ -234,6 +234,14 @@ the weighted ballots from `WeightedBallotCast` for the audit.
 - **Nothing else to do.** The authority cannot see who voted, change
   a tally, or end voting early — `finalize` only works after
   `votingEnd`.
+- **Vote delegation is voter-driven, not operator work.** Voters
+  lend their votes with `delegateVote` and take them back with
+  `revokeDelegation`; the delegate redeems with `castDelegatedVote`.
+  The operator does nothing for it — but if a voter reports a
+  delegation that can never be redeemed, check whether the delegate
+  is actually in the election's voter root: the contract does not
+  check that, so a delegation to an unregistered commitment stays
+  stranded until the delegator revokes it and votes directly.
 
 ## 6. Finalize, attest, and publish results
 
