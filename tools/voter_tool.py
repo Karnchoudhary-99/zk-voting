@@ -1453,6 +1453,18 @@ def main(argv: list[str] | None = None) -> int:
     stats_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
                          help="voting mode of the exported election (default single; the export's own mode field wins when present)")
 
+    top_winners_p = sub.add_parser(
+        "top-winners",
+        help="rank the top-k choices of an exported election, recomputed from its ballots",
+    )
+    top_winners_p.add_argument("--results", required=True, help="JSON file written by script/ExportResults.s.sol")
+    top_winners_p.add_argument("--ballots", required=True, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    top_winners_p.add_argument("--voters", required=True, help="voter-set JSON file")
+    top_winners_p.add_argument("--election-id", type=int, required=True)
+    top_winners_p.add_argument("--seats", type=int, required=True, help="number of seats (1 = the winner)")
+    top_winners_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                               help="voting mode of the exported election (default single; the export's own mode field wins when present)")
+
     attestation_hash_p = sub.add_parser(
         "attestation-hash",
         help="compute the attestation hash of an exported result (compare with ZkVoting.attestationOf)",
@@ -1579,6 +1591,15 @@ def main(argv: list[str] | None = None) -> int:
                 ballot_list = json.load(handle)["ballots"]
             voters = load_voter_set(args.voters)
             result = compute_stats(results, ballot_list, voters, args.election_id, mode=args.mode)
+            print(json.dumps(result, indent=2))
+            return 0
+        elif args.command == "top-winners":
+            with open(args.results, encoding="utf-8") as handle:
+                results = json.load(handle)
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            voters = load_voter_set(args.voters)
+            result = top_winners(results, ballot_list, voters, args.election_id, args.seats, mode=args.mode)
             print(json.dumps(result, indent=2))
             return 0
         elif args.command == "attestation-hash":
