@@ -54,6 +54,8 @@ Usage (from the repo root)::
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import os
 import random
@@ -97,6 +99,7 @@ __all__ = [
     "build_report",
     "verify_receipt",
     "build_receipt_report",
+    "build_ballot_csv",
     "digest_elections",
     "build_digest",
 ]
@@ -2506,6 +2509,67 @@ def build_receipt_report(results, ballots, voters, receipt, election_id, mode="s
     )
     lines.append("")
     return "\n".join(lines)
+
+
+def _csv_choice(ballot: dict, mode: str) -> str:
+    """One ballot's choice as a CSV cell.
+
+    Single, approval and weighted ballots carry an integer; a ranked
+    ballot carries the ranking list, written most-preferred first
+    with ``>`` between choices (``"0>2>1"``).
+    """
+    choice = ballot["choice"]
+    if mode == "ranked" and isinstance(choice, list):
+        return ">".join(str(c) for c in choice)
+    return str(choice)
+
+
+def build_ballot_csv(results, ballots, election_id, mode="single"):
+    """Render the published ballots as CSV, one row per ballot.
+
+    Columns: ``index`` (1-based, in published order), ``nullifier``,
+    ``choice`` (the raw choice — a bitmask in approval mode, the
+    ``>``-joined ranking in ranked mode), ``choice_label`` (the
+    human-readable label, see ``_timeline_choice_label``), ``weight``
+    (weighted mode only, blank otherwise), ``vote_data`` (the value
+    the proof binds and the ballot chain steps — see
+    ``ballot_vote_data``), and ``receipt`` (see ``receipt_for_ballot``).
+
+    A ballot whose vote data cannot be derived — a non-integer
+    choice, a ranking that is not a permutation, a weighted ballot
+    without a weight — is still exported (the CSV is a dump of what
+    was published, and it must never fail on published data), with
+    its ``vote_data`` and ``receipt`` cells left blank. An
+    out-of-range integer choice still derives both (the receipt binds
+    the vote data as published); it is the audit, not the export,
+    that says it did not count. The export command pairs this with
+    the audit verdict, so a blank receipt cell is never mistaken
+    for a clean ballot.
+    """
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    rows = io.StringIO()
+    writer = csv.writer(rows, lineterminator="\n")
+    writer.writerow(["index", "nullifier", "choice", "choice_label", "weight", "vote_data", "receipt"])
+    for index, ballot in enumerate(ballots, start=1):
+        try:
+            vote_data = ballot_vote_data(ballot, mode)
+            receipt = "0x" + receipt_for_ballot(ballot, election_id, mode).hex()
+        except ValueError:
+            vote_data = ""
+            receipt = ""
+        weight = ballot.get("weight", "") if mode == "weighted" else ""
+        writer.writerow([
+            index,
+            ballot["nullifier"],
+            _csv_choice(ballot, mode),
+            _timeline_choice_label(ballot, results["choices"], mode),
+            weight,
+            vote_data,
+            receipt,
+        ])
+    return rows.getvalue()
 
 
 def simulate_election(
