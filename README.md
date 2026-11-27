@@ -38,6 +38,7 @@ a counter.
 - [x] Election report (publishable Markdown report — recomputed result table, winner/top-k, turnout, quorum, verification verdict; full-triple and archive inputs)
 - [x] Election comparison (side-by-side Markdown comparison of two elections — headline table, per-choice tallies with deltas, MATCH/DIFFER/FAIL verdict; export-triple and archive inputs per side)
 - [x] Election timeline (Markdown timeline of one election — created event, every ballot in chain order with running tallies and the leader after it, quorum/leader-change milestones, verification verdict; invalid ballots listed but never counted; export-triple and archive inputs)
+- [x] Election digest (Markdown digest over several elections — one row per election with winner and verification, totals by status, ALL VERIFIED / SOME FAILED verdict; repeatable --archive or a --dir of archives; duplicate election ids rejected)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md), re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified), re-run 2026-11-26 (308 Foundry + 111 pytest green, 29 invariants, demo + audit + archive verified, docs/self-review.md), re-run 2026-11-27 (308 Foundry + 123 pytest green, 29 invariants, demo + audit + archive + report verified, docs/self-review.md) and re-run 2026-11-27 (308 Foundry + 154 pytest green, 29 invariants, demo + audit + archive + report + compare + timeline verified, docs/self-review.md; fresh-clone step blocked by an execution-risk check — verified on the main work tree at the same commit instead, retry the clone step later) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -645,6 +646,31 @@ invalid-ballot cases, ranked and weighted modes, the archive path and
 the CLI paths; a committed example lives in
 `tools/fixtures/election-timeline.example.md`.
 
+## Election digest (done)
+
+`tools/voter_tool.py digest` digests a whole run of elections at once
+as Markdown: one row per election — title, mode, status, ballots,
+turnout, quorum, winner and verification — with the totals by status
+underneath and an ALL VERIFIED / SOME FAILED verdict. Each election
+comes from an archive: repeat `--archive`, or point `--dir` at a folder
+of archive files (every `*.json` in it, sorted by name; the same file
+twice is read once). Two archives of the same election are rejected,
+so ballots can never be double-counted, and a difference between
+elections — different winners, different turnout — is a row in the
+table, not an error: only a failed verification makes the verdict
+SOME FAILED, and the digest names the failing elections. Like the
+report, the comparison and the timeline, every figure is recomputed
+from the ballots by `summarize_election`, never copied from the
+export — so a tampered archive shows the ballots' figures and a SOME
+FAILED verdict, and the command exits 1. From an archive the
+phantom-vote check could not run, and the digest says so per
+election. Twelve pytest tests cover the ordering and totals, the
+failed-election verdict, the cancelled and unfinalized counts, the
+empty and duplicate rejections, the title escaping, the top-k
+winners, the fixture, and the CLI paths (archives, directory,
+tampered archive, same file twice, missing inputs); a committed
+example lives in `tools/fixtures/election-digest.example.md`.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
@@ -769,7 +795,7 @@ voter-root fix (8), results attestation (12), ballot chain (11), export results 
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
 election discovery (7), challenge window (12), turnout stats (13),
 vote delegation (23), multi-winner top-k (14), system invariants (29, stateful fuzz:
-256 runs x depth 100); plus 154 pytest tests for the Python tooling.
+256 runs x depth 100); plus 166 pytest tests for the Python tooling.
 
 ## License
 
