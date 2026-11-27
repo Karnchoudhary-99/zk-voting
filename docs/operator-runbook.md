@@ -429,6 +429,29 @@ python3 tools/voter_tool.py timeline \
 #    the events are numbered in chain order and the output says so.
 ```
 
+Digest a whole run of elections at once — one row per election (title,
+mode, status, ballots, turnout, quorum, winner, verification), the
+totals by status underneath, and an ALL VERIFIED / SOME FAILED verdict.
+Each election comes from an archive: repeat `--archive`, or point
+`--dir` at a folder of archive files (every `*.json` in it, sorted by
+name; the same file twice is read once). Two archives of the same
+election are rejected, so ballots can never be double-counted. Every
+figure is recomputed from the ballots, never copied from the export,
+so a tampered archive shows the ballots' figures and a SOME FAILED
+verdict (exit 1); a difference between elections is a row in the
+table, not an error. From an archive the phantom-vote check could not
+run, and the digest says so per election:
+
+```sh
+python3 tools/voter_tool.py digest \
+  --archive election-1-archive.json --archive election-2-archive.json \
+  --out elections-digest.md
+python3 tools/voter_tool.py digest --dir archives/
+# -> # Election digest: ... with an ALL VERIFIED / SOME FAILED verdict
+#    (exit 1 on SOME FAILED). A committed example lives in
+#    tools/fixtures/election-digest.example.md.
+```
+
 ## 7. Re-run an election (clone)
 
 A finished or cancelled election can be re-run without retyping
