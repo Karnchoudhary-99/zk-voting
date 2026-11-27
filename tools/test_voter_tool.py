@@ -3428,3 +3428,10 @@ def test_cli_export_csv_summary_json_tampered_triple(tmp_path):
     assert "winner_matches" in on_disk["failed_checks"]
     # The CSVs on disk still show the ballots' figures.
     assert "0,Red Rover,2,66.67" in (out_dir / "results.csv").read_text(encoding="utf-8")
+
+
+def test_csv_fixtures_match_rebuilt_csv():
+    fixtures = Path(__file__).resolve().parent / "fixtures"
+    results, ballots, _ = _audit_fixture()
+    assert build_ballot_csv(results, ballots, 1) == (fixtures / "election-1-ballots.example.csv").read_text(encoding="utf-8")
+    assert build_results_csv(results, ballots, 1) == (fixtures / "election-1-results.example.csv").read_text(encoding="utf-8")
