@@ -1910,6 +1910,21 @@ def main(argv: list[str] | None = None) -> int:
     verify_archive_p.add_argument("--election-id", type=int, default=None,
                                   help="election id (default: the one in the archive)")
 
+    report_p = sub.add_parser(
+        "report",
+        help="render a publishable Markdown election report (exit 1 when verification fails)",
+    )
+    report_p.add_argument("--results", default=None, help="export JSON from script/ExportResults.s.sol")
+    report_p.add_argument("--ballots", default=None, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    report_p.add_argument("--voters", default=None, help="voter-set JSON file")
+    report_p.add_argument("--archive", default=None,
+                          help="archive JSON written by the archive command (alternative to --results/--ballots/--voters)")
+    report_p.add_argument("--election-id", type=int, required=True)
+    report_p.add_argument("--seats", type=int, default=1, help="number of top choices to rank (1 = the winner)")
+    report_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                          help="voting mode (default single; the export's mode field wins when present)")
+    report_p.add_argument("--out", default=None, help="where to write the report (default: print to stdout)")
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -2071,6 +2086,55 @@ def main(argv: list[str] | None = None) -> int:
             result = verify_archive(archive, election_id=args.election_id)
             print(json.dumps(result, indent=2))
             return 0 if result["valid"] else 1
+        elif args.command == "report":
+            if args.archive is not None:
+                if args.results is not None or args.ballots is not None or args.voters is not None:
+                    raise ValueError("report takes either --archive or --results/--ballots/--voters, not both")
+                with open(args.archive, encoding="utf-8") as handle:
+                    archive = json.load(handle)
+                result = verify_archive(archive, election_id=args.election_id)
+                results = archive["election"]
+                ballot_list = archive["ballots"]
+                # The archive carries commitments, not nullifier secrets,
+                # so the phantom-vote check cannot run from it: say so in
+                # the report instead of silently dropping the check.
+                verification = {
+                    "checks": result["checks"],
+                    "valid": result["valid"],
+                    "note": (
+                        "Note: this report was built from an archive, so the "
+                        "phantom-vote check (every ballot from a registered "
+                        "voter) could not run — archives carry commitments, "
+                        "not nullifier secrets. Run `audit-results` with the "
+                        "voter set for the full check."
+                    ),
+                }
+                report = build_report(
+                    results, ballot_list, [], result["election_id"],
+                    mode=result["mode"], seats=args.seats, verification=verification,
+                )
+                valid = result["valid"]
+            else:
+                if args.results is None or args.ballots is None or args.voters is None:
+                    raise ValueError("report needs --results, --ballots and --voters, or --archive")
+                with open(args.results, encoding="utf-8") as handle:
+                    results = json.load(handle)
+                with open(args.ballots, encoding="utf-8") as handle:
+                    ballot_list = json.load(handle)["ballots"]
+                voters = load_voter_set(args.voters)
+                verification = audit_results(results, ballot_list, voters, args.election_id, mode=args.mode)
+                report = build_report(
+                    results, ballot_list, voters, args.election_id,
+                    mode=args.mode, seats=args.seats, verification=verification,
+                )
+                valid = verification["valid"]
+            if args.out is not None:
+                with open(args.out, "w", encoding="utf-8") as handle:
+                    handle.write(report)
+                print(json.dumps({"report": args.out, "election_id": args.election_id, "valid": valid}, indent=2))
+            else:
+                print(report)
+            return 0 if valid else 1
         elif args.command == "ballot-chain":
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]
