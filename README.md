@@ -41,6 +41,7 @@ a counter.
 - [x] Election digest (Markdown digest over several elections — one row per election with winner and verification, totals by status, ALL VERIFIED / SOME FAILED verdict; repeatable --archive or a --dir of archives; duplicate election ids rejected)
 - [x] Ballot receipt verification (Markdown verification of one ballot receipt — found in the published list, actually counted, election finalized, nullifier from a registered voter; COUNTED / FOUND BUT NOT COUNTED / NOT FOUND verdict; export-triple and archive inputs, --receipt or --receipt-file)
 - [x] CSV export for auditors (ballots.csv with one row per ballot incl. receipts + results.csv with recomputed tallies and shares + summary.json with the verification verdict; export-triple and archive inputs; files written even when verification fails, exit 1)
+- [x] Batch receipt verification (Markdown verification of a whole batch of ballot receipts at once — one row per receipt with its verdict, ballot position and choice, per-verdict counts, duplicate submissions flagged; ALL COUNTED / SOME FAILED verdict; export-triple and archive inputs, repeatable --receipt or --receipts file)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md), re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified), re-run 2026-11-26 (308 Foundry + 111 pytest green, 29 invariants, demo + audit + archive verified, docs/self-review.md), re-run 2026-11-27 (308 Foundry + 123 pytest green, 29 invariants, demo + audit + archive + report verified, docs/self-review.md) and re-run 2026-11-27 (308 Foundry + 154 pytest green, 29 invariants, demo + audit + archive + report + compare + timeline verified, docs/self-review.md; fresh-clone step blocked by an execution-risk check — verified on the main work tree at the same commit instead, retry the clone step later) and re-run 2026-11-27 (308 Foundry + 166 pytest green, 29 invariants, demo + audit + archive + report + compare + timeline + digest verified, docs/self-review.md; fresh-clone step retried and resolved — verified on a genuine fresh clone at PR #51) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -702,6 +703,32 @@ cancelled election), the fixture, and the CLI paths (export triple,
 archive, mixed and missing inputs); a committed example lives in
 `tools/fixtures/election-receipt.example.md`.
 
+## Batch receipt verification (done)
+
+`tools/voter_tool.py verify-receipts` verifies a whole batch of ballot
+receipts at once as Markdown: one row per receipt (COUNTED, FOUND BUT
+NOT COUNTED, or NOT FOUND, with the ballot's position and choice when
+found), the per-verdict counts, and any receipt submitted twice in the
+batch — the same receipt claimed by two entries, which one nullifier
+cannot honestly produce. The verdict is ALL COUNTED only when every
+receipt is COUNTED and the batch holds no duplicates, otherwise SOME
+FAILED, and the command exits 1 when any receipt fails or is
+duplicated. `--receipt` is repeatable; `--receipts` reads a file
+holding `{"receipts": ["0x...", ...]}` or a bare list of receipts.
+From an archive instead, `--archive` reads the self-contained file
+and says plainly that the registered-voter check could not run from
+it, and a failed archive verification is warned about in the report
+and fails the exit code. `verify-receipt` stays the single-receipt
+check. Twenty-one pytest tests cover the batch verification
+(all-counted, mixed verdicts, duplicate submissions, empty list, bad
+receipts, no voter set, cancelled election), the report (both
+verdicts, the duplicates section, the archive note, title escaping),
+the fixture, and the CLI paths (export triple with repeatable
+`--receipt` and `--out` summary, `--receipts` file in both shapes,
+mixed and duplicate batches, archive, tampered archive, mixed and
+missing inputs); a committed example lives in
+`tools/fixtures/election-receipts.example.md`.
+
 ## CSV export for auditors (done)
 
 `tools/voter_tool.py export-csv` exports an election as CSV for
@@ -854,7 +881,7 @@ voter-root fix (8), results attestation (12), ballot chain (11), export results 
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
 election discovery (7), challenge window (12), turnout stats (13),
 vote delegation (23), multi-winner top-k (14), system invariants (29, stateful fuzz:
-256 runs x depth 100); plus 208 pytest tests for the Python tooling.
+256 runs x depth 100); plus 229 pytest tests for the Python tooling.
 
 ## License
 
