@@ -45,6 +45,10 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py report --archive election-1-archive.json --election-id 1
     python3 tools/voter_tool.py digest --archive election-1-archive.json --archive election-2-archive.json
     python3 tools/voter_tool.py digest --dir archives/
+    python3 tools/voter_tool.py verify-receipt --results exports/election-1-results.json \\
+        --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json \\
+        --election-id 1 --receipt 0x...
+    python3 tools/voter_tool.py verify-receipt --archive election-1-archive.json --receipt 0x...
 """
 
 from __future__ import annotations
@@ -91,6 +95,8 @@ __all__ = [
     "build_archive",
     "verify_archive",
     "build_report",
+    "verify_receipt",
+    "build_receipt_report",
     "digest_elections",
     "build_digest",
 ]
@@ -2270,6 +2276,238 @@ def build_digest(summaries):
     return "\n".join(lines)
 
 
+def verify_receipt(results, ballots, voters, receipt, election_id, mode="single"):
+    """Verify one ballot receipt against the published ballots.
+
+    ``receipt`` is the ``0x...`` hex string (or raw bytes) a voter
+    computed with the ``receipt`` command from their nullifier secret
+    and choice. ``results`` / ``ballots`` are the export pair
+    ``audit-results`` reads; ``voters`` is the authority's voter set,
+    or ``None`` when there is none — an archive carries commitments,
+    not nullifier secrets, so the registered-voter check cannot run
+    from it and is skipped with a note instead of silently dropped.
+
+    Checks, each reported by name in ``checks``:
+
+    * the export's election id is the one the receipt was computed for;
+    * a published ballot has this receipt (the receipt binds the
+      nullifier, the vote data and the election id, so a match means
+      the ballot is in the published list);
+    * the matched ballot was actually counted — a duplicate nullifier
+      or an invalid choice means the receipt is present but the ballot
+      did not contribute to the tally, so ``counted`` is False;
+    * the election was actually finalized and not cancelled;
+    * when a voter set is given, the matched ballot's nullifier
+      derives from a registered voter's nullifier secret for this
+      election — a receipt from outside the voter set fails even
+      when the ballot is in the list.
+
+    When the export carries a ``mode`` (``script/ResultsJson.sol``
+    writes the ``VotingMode`` enum value), that mode governs the
+    verification — it is the on-chain truth — and the ``mode``
+    argument is only a fallback for exports written before the field
+    existed.
+
+    ``valid`` is True only when every check passes. Unlike
+    ``check-receipt`` (a one-line presence check), this also says
+    whether the ballot was counted, and it works from an archive.
+    """
+    if isinstance(receipt, str):
+        if not receipt.startswith("0x"):
+            raise ValueError("receipt must be a 0x-prefixed hex string or bytes")
+        try:
+            receipt_bytes = bytes.fromhex(receipt[2:])
+        except ValueError:
+            raise ValueError("receipt is not valid hex: %r" % (receipt,)) from None
+    elif isinstance(receipt, (bytes, bytearray)):
+        receipt_bytes = bytes(receipt)
+    else:
+        raise ValueError("receipt must be a 0x-prefixed hex string or bytes")
+    if len(receipt_bytes) != 32:
+        raise ValueError("receipt must be 32 bytes, got %d" % len(receipt_bytes))
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    choice_count = len(results["choices"])
+    matched = None
+    position = None
+    for index, ballot in enumerate(ballots):
+        if receipt_for_ballot(ballot, election_id, mode) == receipt_bytes:
+            matched = ballot
+            position = index + 1
+            break
+    counted = False
+    if matched is not None:
+        alone = audit_ballots([matched], choice_count, mode=mode)
+        occurrences = sum(
+            1 for ballot in ballots if ballot["nullifier"] == matched["nullifier"]
+        )
+        # A duplicated nullifier is flagged by the audit but still adds
+        # to its tally in audit_ballots, so "counted" needs the
+        # occurrence check: with two copies of the same ballot, neither
+        # copy can claim to be the one that was counted.
+        counted = alone["valid"] and occurrences == 1
+    checks = {
+        "election_id_matches": results.get("election_id") == election_id,
+        "receipt_found": matched is not None,
+        "ballot_counted": counted,
+        "election_finalized": bool(results.get("finalized"))
+        and not bool(results.get("cancelled")),
+    }
+    note = None
+    if voters is None:
+        note = (
+            "Note: no voter set was given, so the registered-voter check "
+            "(the matched ballot's nullifier derives from a registered "
+            "voter) could not run. Run `verify-receipt` with --voters for "
+            "the full check."
+        )
+    else:
+        allowed_nullifiers = {
+            compute_nullifier(int(v["nullifier_secret"], 16), election_id).hex()
+            for v in voters
+        }
+        checks["nullifier_from_registered_voter"] = (
+            matched is not None
+            and matched["nullifier"][2:].lower() in allowed_nullifiers
+        )
+    return {
+        "receipt": "0x" + receipt_bytes.hex(),
+        "election_id": election_id,
+        "found": matched is not None,
+        "counted": counted,
+        "position": position,
+        "ballot": matched,
+        "checks": checks,
+        "valid": all(checks.values()),
+        "note": note,
+    }
+
+
+def build_receipt_report(results, ballots, voters, receipt, election_id, mode="single", verification=None):
+    """Render a Markdown receipt-verification report.
+
+    ``results`` / ``ballots`` / ``voters`` / ``receipt`` /
+    ``election_id`` are the same inputs ``verify_receipt`` takes, and
+    ``verification`` may be passed in (the archive path verifies from
+    the archive's own data, where there is no voter set). The verdict
+    is COUNTED when every check passes, FOUND BUT NOT COUNTED when
+    the receipt is in the published list but the ballot did not
+    contribute to the tally, and NOT FOUND when no published ballot
+    has the receipt. The report says what the receipt proves — the
+    ballot is in the published list and was counted — and what it
+    does not: it never names the voter, because the receipt binds the
+    nullifier, not the commitment.
+    """
+    if verification is None:
+        verification = verify_receipt(results, ballots, voters, receipt, election_id, mode=mode)
+    if results.get("cancelled"):
+        status = "Cancelled"
+    elif results.get("finalized"):
+        status = "Finalized"
+    else:
+        status = "Not finalized"
+    lines = [
+        "# Ballot receipt verification: %s" % _report_escape(results.get("title", "")),
+        "",
+        "Receipt `%s` · Election %d · mode %s · %s"
+        % (verification["receipt"], election_id, mode, status),
+        "",
+        "## Verdict",
+        "",
+    ]
+    if verification["valid"]:
+        lines.append(
+            "**Verdict: COUNTED — ballot #%d of %d.**"
+            % (verification["position"], len(ballots))
+        )
+        lines.append("")
+        lines.append(
+            "- Ballot: nullifier `%s`, %s."
+            % (
+                verification["ballot"]["nullifier"],
+                _timeline_choice_label(verification["ballot"], results["choices"], mode),
+            )
+        )
+        lines.append(
+            "- The receipt is present in the published ballot list and "
+            "the ballot contributed to the tally."
+        )
+    elif verification["found"]:
+        lines.append(
+            "**Verdict: FOUND BUT NOT COUNTED — ballot #%d of %d.**"
+            % (verification["position"], len(ballots))
+        )
+        lines.append("")
+        occurrences = sum(
+            1
+            for ballot in ballots
+            if ballot["nullifier"] == verification["ballot"]["nullifier"]
+        )
+        if occurrences > 1:
+            lines.append(
+                "- The receipt is present, but its nullifier appears %d "
+                "times in the published list, so neither copy can claim "
+                "to be the one that was counted."
+                % occurrences
+            )
+        else:
+            lines.append(
+                "- The receipt is present, but the ballot's choice is not "
+                "valid for this election, so it did not contribute to "
+                "the tally."
+            )
+        lines.append(
+            "- Ballot: nullifier `%s`, %s."
+            % (
+                verification["ballot"]["nullifier"],
+                _timeline_choice_label(verification["ballot"], results["choices"], mode),
+            )
+        )
+    else:
+        lines.append("**Verdict: NOT FOUND.**")
+        lines.append("")
+        lines.append(
+            "- No published ballot has this receipt — either the ballot "
+            "was never published, or the receipt was computed for a "
+            "different election, choice or nullifier."
+        )
+    lines.append("")
+    lines.append("## Checks")
+    lines.append("")
+    lines.append("| Check | Result |")
+    lines.append("| --- | --- |")
+    for name, passed in verification["checks"].items():
+        lines.append("| %s | %s |" % (name, "PASS" if passed else "FAIL"))
+    lines.append("")
+    lines.append("## What this proves — and what it does not")
+    lines.append("")
+    lines.append(
+        "- A COUNTED verdict proves the ballot is in the published list "
+        "and contributed to the tally; it does not prove who cast it — "
+        "the receipt binds the nullifier, not the commitment, so the "
+        "voter stays anonymous."
+    )
+    lines.append(
+        "- A NOT FOUND verdict proves the ballot was not counted as "
+        "published — the voter can show the receipt and the published "
+        "list without revealing which commitment voted."
+    )
+    if verification["note"]:
+        lines.append("")
+        lines.append(verification["note"])
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    lines.append(
+        "_Generated by `tools/voter_tool.py verify-receipt`. Re-verify "
+        "the whole election with `audit-results` (needs the voter set) "
+        "or `verify-archive` (archive only)._"
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def simulate_election(
     voter_count: int,
     choice_count: int,
@@ -2733,6 +2971,24 @@ def main(argv: list[str] | None = None) -> int:
                           help="number of top choices to rank on each side (1 = the winner)")
     digest_p.add_argument("--out", default=None, help="where to write the digest (default: print to stdout)")
 
+    verify_receipt_p = sub.add_parser(
+        "verify-receipt",
+        help="verify one ballot receipt against the published ballots: found, counted, finalized and registered-voter checks as Markdown (exit 1 when any check fails)",
+    )
+    verify_receipt_p.add_argument("--results", default=None, help="export JSON from script/ExportResults.s.sol")
+    verify_receipt_p.add_argument("--ballots", default=None, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    verify_receipt_p.add_argument("--voters", default=None, help="voter-set JSON file")
+    verify_receipt_p.add_argument("--archive", default=None,
+                                  help="archive JSON written by the archive command (alternative to --results/--ballots/--voters)")
+    verify_receipt_p.add_argument("--election-id", type=int, default=None,
+                                  help="election id (default: the one in the archive; required without --archive)")
+    verify_receipt_p.add_argument("--receipt", default=None, help="ballot receipt as a 0x-prefixed hex string")
+    verify_receipt_p.add_argument("--receipt-file", default=None,
+                                  help="JSON file holding the receipt: {\"receipt\": \"0x...\"} (alternative to --receipt)")
+    verify_receipt_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                                  help="voting mode (default single; the export's mode field wins when present)")
+    verify_receipt_p.add_argument("--out", default=None, help="where to write the report (default: print to stdout)")
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -3130,6 +3386,86 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(markdown)
             return 0 if digest["all_verified"] else 1
+        elif args.command == "verify-receipt":
+            receipt = args.receipt
+            if args.receipt_file is not None:
+                if receipt is not None:
+                    raise ValueError("verify-receipt takes either --receipt or --receipt-file, not both")
+                with open(args.receipt_file, encoding="utf-8") as handle:
+                    receipt_data = json.load(handle)
+                receipt = receipt_data.get("receipt")
+                if not isinstance(receipt, str):
+                    raise ValueError("receipt file must hold {\"receipt\": \"0x...\"}")
+            if receipt is None:
+                raise ValueError("verify-receipt needs --receipt or --receipt-file")
+            if args.archive is not None:
+                if args.results is not None or args.ballots is not None or args.voters is not None:
+                    raise ValueError("verify-receipt takes either --archive or --results/--ballots/--voters, not both")
+                with open(args.archive, encoding="utf-8") as handle:
+                    archive = json.load(handle)
+                archive_result = verify_archive(archive, election_id=args.election_id)
+                results = archive["election"]
+                ballot_list = archive["ballots"]
+                election_id = archive_result["election_id"]
+                mode = archive_result["mode"]
+                verification = verify_receipt(
+                    results, ballot_list, None, receipt, election_id, mode=mode
+                )
+                # The receipt verdict is over the archive's own data, so
+                # a failed archive verification must not be hidden by a
+                # passing receipt verdict: say so in the report and fail
+                # the exit code.
+                archive_valid = archive_result["valid"]
+                if not archive_valid:
+                    failed = [
+                        name for name, passed in archive_result["checks"].items()
+                        if not passed
+                    ]
+                    warning = (
+                        "Warning: this archive failed verification (%s) — "
+                        "the receipt verdict above is over data that "
+                        "disagrees with its own attestation or ballot chain."
+                        % ", ".join(failed)
+                    )
+                    verification["note"] = (
+                        (verification["note"] + " " + warning)
+                        if verification["note"] else warning
+                    )
+                voters = None
+            else:
+                if args.results is None or args.ballots is None or args.voters is None:
+                    raise ValueError("verify-receipt needs --results, --ballots and --voters, or --archive")
+                if args.election_id is None:
+                    raise ValueError("verify-receipt needs --election-id without --archive")
+                with open(args.results, encoding="utf-8") as handle:
+                    results = json.load(handle)
+                with open(args.ballots, encoding="utf-8") as handle:
+                    ballot_list = json.load(handle)["ballots"]
+                voters = load_voter_set(args.voters)
+                election_id = args.election_id
+                mode = args.mode
+                verification = verify_receipt(
+                    results, ballot_list, voters, receipt, election_id, mode=mode
+                )
+                archive_valid = True
+            report = build_receipt_report(
+                results, ballot_list, voters, receipt, election_id,
+                mode=mode, verification=verification,
+            )
+            if args.out is not None:
+                with open(args.out, "w", encoding="utf-8") as handle:
+                    handle.write(report)
+                print(json.dumps({
+                    "report": args.out,
+                    "election_id": election_id,
+                    "receipt": verification["receipt"],
+                    "found": verification["found"],
+                    "counted": verification["counted"],
+                    "valid": verification["valid"] and archive_valid,
+                }, indent=2))
+            else:
+                print(report)
+            return 0 if verification["valid"] and archive_valid else 1
         elif args.command == "ballot-chain":
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]

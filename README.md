@@ -39,6 +39,7 @@ a counter.
 - [x] Election comparison (side-by-side Markdown comparison of two elections — headline table, per-choice tallies with deltas, MATCH/DIFFER/FAIL verdict; export-triple and archive inputs per side)
 - [x] Election timeline (Markdown timeline of one election — created event, every ballot in chain order with running tallies and the leader after it, quorum/leader-change milestones, verification verdict; invalid ballots listed but never counted; export-triple and archive inputs)
 - [x] Election digest (Markdown digest over several elections — one row per election with winner and verification, totals by status, ALL VERIFIED / SOME FAILED verdict; repeatable --archive or a --dir of archives; duplicate election ids rejected)
+- [x] Ballot receipt verification (Markdown verification of one ballot receipt — found in the published list, actually counted, election finalized, nullifier from a registered voter; COUNTED / FOUND BUT NOT COUNTED / NOT FOUND verdict; export-triple and archive inputs, --receipt or --receipt-file)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md), re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified), re-run 2026-11-26 (308 Foundry + 111 pytest green, 29 invariants, demo + audit + archive verified, docs/self-review.md), re-run 2026-11-27 (308 Foundry + 123 pytest green, 29 invariants, demo + audit + archive + report verified, docs/self-review.md) and re-run 2026-11-27 (308 Foundry + 154 pytest green, 29 invariants, demo + audit + archive + report + compare + timeline verified, docs/self-review.md; fresh-clone step blocked by an execution-risk check — verified on the main work tree at the same commit instead, retry the clone step later) and re-run 2026-11-27 (308 Foundry + 166 pytest green, 29 invariants, demo + audit + archive + report + compare + timeline + digest verified, docs/self-review.md; fresh-clone step retried and resolved — verified on a genuine fresh clone at PR #51) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -671,6 +672,35 @@ winners, the fixture, and the CLI paths (archives, directory,
 tampered archive, same file twice, missing inputs); a committed
 example lives in `tools/fixtures/election-digest.example.md`.
 
+## Ballot receipt verification (done)
+
+`tools/voter_tool.py verify-receipt` verifies one ballot receipt in
+full as Markdown: whether the receipt is in the published ballot
+list, whether the ballot was actually counted, whether the election
+finalized, and whether the nullifier belongs to a registered voter —
+with the ballot's position and choice, and what the receipt proves
+(the ballot is in the list and counted) and does not (it never names
+the voter). The verdict is COUNTED, FOUND BUT NOT COUNTED, or NOT
+FOUND, and the command exits 1 when any check fails. A duplicate
+nullifier or an invalid choice is present but not counted: with two
+copies of the same ballot neither copy can claim to be the one that
+was counted, and an out-of-range choice never contributed to the
+tally. The receipt can come from `--receipt` directly or from a JSON
+file with `--receipt-file`; from an archive instead, `--archive`
+reads the self-contained file and says plainly that the
+registered-voter check could not run from it, and a failed archive
+verification is warned about in the report and fails the exit code.
+`check-receipt` stays the one-line presence check. Twenty-five pytest
+tests cover the verification (counted, absent, wrong election,
+duplicate nullifier, invalid choice, unfinalized, cancelled, phantom
+nullifier, archive mode, bad receipts, election-id mismatch), the
+report (all three verdicts, both not-counted explanations, the
+archive note, ranked and weighted labels, title escaping, the
+cancelled election), the fixture, and the CLI paths (export triple,
+`--out` file, absent receipt, archive with receipt file, tampered
+archive, mixed and missing inputs); a committed example lives in
+`tools/fixtures/election-receipt.example.md`.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
@@ -795,7 +825,7 @@ voter-root fix (8), results attestation (12), ballot chain (11), export results 
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
 election discovery (7), challenge window (12), turnout stats (13),
 vote delegation (23), multi-winner top-k (14), system invariants (29, stateful fuzz:
-256 runs x depth 100); plus 166 pytest tests for the Python tooling.
+256 runs x depth 100); plus 191 pytest tests for the Python tooling.
 
 ## License
 
