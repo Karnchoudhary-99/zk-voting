@@ -1919,7 +1919,8 @@ def main(argv: list[str] | None = None) -> int:
     report_p.add_argument("--voters", default=None, help="voter-set JSON file")
     report_p.add_argument("--archive", default=None,
                           help="archive JSON written by the archive command (alternative to --results/--ballots/--voters)")
-    report_p.add_argument("--election-id", type=int, required=True)
+    report_p.add_argument("--election-id", type=int, default=None,
+                          help="election id (default: the one in the archive; required without --archive)")
     report_p.add_argument("--seats", type=int, default=1, help="number of top choices to rank (1 = the winner)")
     report_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
                           help="voting mode (default single; the export's mode field wins when present)")
@@ -2114,9 +2115,12 @@ def main(argv: list[str] | None = None) -> int:
                     mode=result["mode"], seats=args.seats, verification=verification,
                 )
                 valid = result["valid"]
+                election_id = result["election_id"]
             else:
                 if args.results is None or args.ballots is None or args.voters is None:
                     raise ValueError("report needs --results, --ballots and --voters, or --archive")
+                if args.election_id is None:
+                    raise ValueError("report needs --election-id without --archive")
                 with open(args.results, encoding="utf-8") as handle:
                     results = json.load(handle)
                 with open(args.ballots, encoding="utf-8") as handle:
@@ -2128,10 +2132,11 @@ def main(argv: list[str] | None = None) -> int:
                     mode=args.mode, seats=args.seats, verification=verification,
                 )
                 valid = verification["valid"]
+                election_id = args.election_id
             if args.out is not None:
                 with open(args.out, "w", encoding="utf-8") as handle:
                     handle.write(report)
-                print(json.dumps({"report": args.out, "election_id": args.election_id, "valid": valid}, indent=2))
+                print(json.dumps({"report": args.out, "election_id": election_id, "valid": valid}, indent=2))
             else:
                 print(report)
             return 0 if valid else 1
