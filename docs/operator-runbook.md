@@ -452,6 +452,32 @@ python3 tools/voter_tool.py digest --dir archives/
 #    tools/fixtures/election-digest.example.md.
 ```
 
+Verify one ballot receipt in full — whether it is in the published
+ballot list, whether the ballot was actually counted (a duplicate
+nullifier or an invalid choice is present but not counted), whether
+the election finalized, and whether the nullifier belongs to a
+registered voter — with the ballot's position and choice, and what
+the receipt proves and does not (it never names the voter). The
+verdict is COUNTED, FOUND BUT NOT COUNTED, or NOT FOUND (exit 1).
+`--receipt` takes the hex directly; `--receipt-file` reads
+`{"receipt": "0x..."}` instead. From an archive instead, `--archive`
+reads the self-contained file and says plainly that the
+registered-voter check could not run from it; a failed archive
+verification is warned about in the report and fails the exit code:
+
+```sh
+python3 tools/voter_tool.py verify-receipt \
+  --results exports/election-1-results.json \
+  --ballots exports/election-1-ballots.json --voters voters.json \
+  --election-id 1 --receipt 0x... --out election-1-receipt.md
+python3 tools/voter_tool.py verify-receipt --archive election-1-archive.json \
+  --receipt-file receipt.json
+# -> # Ballot receipt verification: ... with a COUNTED / FOUND BUT NOT
+#    COUNTED / NOT FOUND verdict (exit 1 when any check fails). A
+#    committed example lives in
+#    tools/fixtures/election-receipt.example.md.
+```
+
 ## 7. Re-run an election (clone)
 
 A finished or cancelled election can be re-run without retyping
