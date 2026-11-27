@@ -3379,3 +3379,52 @@ def test_cli_export_csv_rejects_mixed_or_missing_inputs(tmp_path):
         "--election-id", "1", "--out-dir", str(out_dir), cwd=repo,
     )
     assert run.returncode == 2
+
+
+def test_cli_export_csv_summary_json_cancelled_status(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results, ballots, voters = _audit_fixture()
+    results = dict(results, cancelled=True)
+    results_path = tmp_path / "results.json"
+    ballots_path = tmp_path / "ballots.json"
+    voters_path = tmp_path / "voters.json"
+    results_path.write_text(json.dumps(results), encoding="utf-8")
+    ballots_path.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+    save_voter_set(str(voters_path), voters)
+    out_dir = tmp_path / "csv"
+    run = _run_cli(
+        "export-csv", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+        "--out-dir", str(out_dir), cwd=repo,
+    )
+    assert run.returncode == 1
+    on_disk = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    assert on_disk["status"] == "Cancelled"
+    assert on_disk["valid"] is False
+    assert "election_finalized" in on_disk["failed_checks"]
+    assert "note" not in on_disk
+
+
+def test_cli_export_csv_summary_json_tampered_triple(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results, ballots, voters = _audit_fixture()
+    results = dict(results, tallies=[0, 3], winning_choice=1)
+    results_path = tmp_path / "results.json"
+    ballots_path = tmp_path / "ballots.json"
+    voters_path = tmp_path / "voters.json"
+    results_path.write_text(json.dumps(results), encoding="utf-8")
+    ballots_path.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+    save_voter_set(str(voters_path), voters)
+    out_dir = tmp_path / "csv"
+    run = _run_cli(
+        "export-csv", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+        "--out-dir", str(out_dir), cwd=repo,
+    )
+    assert run.returncode == 1
+    on_disk = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    assert on_disk["valid"] is False
+    assert "tallies_match" in on_disk["failed_checks"]
+    assert "winner_matches" in on_disk["failed_checks"]
+    # The CSVs on disk still show the ballots' figures.
+    assert "0,Red Rover,2,66.67" in (out_dir / "results.csv").read_text(encoding="utf-8")
