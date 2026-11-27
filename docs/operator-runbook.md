@@ -407,6 +407,28 @@ python3 tools/voter_tool.py compare \
 #    shown; different choice lists mean no per-choice table.
 ```
 
+Walk the election ballot by ballot as a Markdown timeline — the
+created event, every ballot in chain order with the running tallies
+and the leader after it, and the closing event — with the quorum and
+leader-change milestones underneath and the verification table at
+the end. Every figure is recomputed from the ballots, never copied
+from the export, and an invalid ballot (a duplicate nullifier, an
+out-of-range choice, a bad weight) is listed but never counted:
+
+```sh
+python3 tools/voter_tool.py timeline \
+  --results exports/election-<id>-results.json \
+  --ballots exports/election-<id>-ballots.json --voters <voter-set.json> \
+  --election-id <id> --out election-<id>-timeline.md
+# -> # Election timeline: ... with a PASS/FAIL verdict (exit 1 on
+#    FAIL). From an archive instead: `timeline --archive
+#    election-<id>-archive.json` (the election id is read from the
+#    archive) — the timeline then says plainly that the
+#    phantom-vote check could not run from public data alone. The
+#    timeline carries no wall-clock times: the export has none, so
+#    the events are numbered in chain order and the output says so.
+```
+
 ## 7. Re-run an election (clone)
 
 A finished or cancelled election can be re-run without retyping

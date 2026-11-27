@@ -1772,6 +1772,362 @@ def build_compare(a, b):
     return "\n".join(lines)
 
 
+def _timeline_choice_label(ballot: dict, choices: list[str], mode: str) -> str:
+    """One human-readable label for what a ballot voted for.
+
+    Single mode names the choice, approval mode lists every approved
+    choice, ranked mode shows the ranking most-preferred first, and
+    weighted mode names the choice and its weight.
+    """
+    choice = ballot["choice"]
+    if mode == "approval":
+        approved = [choices[c] for c in range(len(choices)) if (choice >> c) & 1]
+        return "approves " + ", ".join(approved) if approved else "approves nothing"
+    if mode == "ranked":
+        if isinstance(choice, list):
+            return "ranks " + " > ".join(choices[c] for c in choice)
+        return "ranks %s" % (choice,)
+    if mode == "weighted":
+        weight = ballot.get("weight")
+        if isinstance(choice, int) and not isinstance(choice, bool) and 0 <= choice < len(choices):
+            return "choice %d (%s), weight %s" % (choice, choices[choice], weight)
+        return "choice %s, weight %s" % (choice, weight)
+    if isinstance(choice, int) and not isinstance(choice, bool) and 0 <= choice < len(choices):
+        return "choice %d (%s)" % (choice, choices[choice])
+    return "choice %s" % (choice,)
+
+
+def timeline_events(results, ballots, voters, election_id, mode="single", verification=None):
+    """Reconstruct one election's event timeline from its ballots.
+
+    ``results``, ``ballots`` and ``voters`` are the same triple
+    ``build_report`` reads, and the same rules apply: nothing here trusts
+    the export's tallies — the running tallies, the leader after each
+    ballot and the final outcome are all recomputed from the ballots
+    with ``audit_ballots``, so a tampered export shows the ballots'
+    figures and the verification verdict says FAIL.
+
+    The timeline is ordered by ballot-chain sequence: the export
+    carries no wall-clock timestamps, so the events are numbered, not
+    timed — that limitation is stated in the rendered timeline too.
+    The ballot list is taken in chain order (the order the ballots
+    were cast); an out-of-order list still renders, but its sequence
+    is the list's order, not the chain's.
+
+    Returned fields: ``election_id`` / ``title`` / ``mode`` / ``status``
+    (Finalized, Cancelled or Not finalized) / ``choices`` /
+    ``registered_voters`` / ``quorum`` / ``events`` (the created
+    event, one event per ballot in order, and the closing event —
+    each with ``seq`` / ``kind`` / ``detail`` / ``tallies`` /
+    ``leader`` / ``leader_name`` / ``leader_votes`` / ``margin`` /
+    ``ballots_cast`` / ``turnout_pct``; ballot events also carry the
+    short nullifier, the choice label and ``valid`` /
+    ``invalid_reason`` — a duplicate nullifier or an invalid
+    choice/weight is listed but never counted) / ``milestones``
+    (``quorum_reached`` at the first ballot that clears the quorum,
+    and ``leader_change`` whenever the leader flips) / ``final``
+    (the closing event's outcome) / ``verification_valid`` /
+    ``verification_passed`` / ``verification_total``.
+    """
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    choices = results.get("choices") or []
+    if not choices:
+        raise ValueError("results need at least one choice")
+    if verification is None:
+        if not voters:
+            raise ValueError(
+                "timeline_events needs a voter set, or a verification result "
+                "(archive path: pass verify_archive's result)"
+            )
+        verification = audit_results(results, ballots, voters, election_id, mode=mode)
+    choice_count = len(choices)
+    declared = results.get("registered_voters")
+    if isinstance(declared, int) and not isinstance(declared, bool):
+        registered = declared
+    else:
+        registered = len(voters)
+    quorum = results.get("quorum", 0)
+    title = results.get("title") or "Election %d" % election_id
+    unit = _REPORT_UNITS.get(mode, "Votes").lower()
+    if results.get("cancelled"):
+        status = "Cancelled"
+    elif results.get("finalized"):
+        status = "Finalized"
+    else:
+        status = "Not finalized"
+
+    def _turnout(cast):
+        return 0.0 if registered == 0 else (cast * 10000 // registered) / 100
+
+    def _leader(tallies):
+        leader = max(range(choice_count), key=lambda c: (tallies[c], -c))
+        runner_up = max((t for i, t in enumerate(tallies) if i != leader), default=0)
+        return leader, tallies[leader], tallies[leader] - runner_up
+
+    events = []
+    quorum_text = "quorum %d" % quorum if quorum else "quorum none"
+    events.append({
+        "seq": 0,
+        "kind": "created",
+        "detail": "%d choices · %d registered voters · %s · mode %s"
+        % (choice_count, registered, quorum_text, mode),
+        "tallies": [0] * choice_count,
+        "leader": None,
+        "leader_name": None,
+        "leader_votes": 0,
+        "margin": 0,
+        "ballots_cast": 0,
+        "turnout_pct": 0.0,
+    })
+    milestones = []
+    running = [0] * choice_count
+    cast = 0
+    seen: set[str] = set()
+    previous_leader = None
+    quorum_hit = False
+    for index, ballot in enumerate(ballots, start=1):
+        nullifier = ballot["nullifier"]
+        short = (
+            nullifier[:6] + "…" + nullifier[-4:]
+            if isinstance(nullifier, str) and len(nullifier) > 10
+            else str(nullifier)
+        )
+        invalid_reason = None
+        if nullifier in seen:
+            invalid_reason = "duplicate nullifier"
+        else:
+            seen.add(nullifier)
+            contribution = audit_ballots([ballot], choice_count, mode=mode)
+            if not contribution["valid"]:
+                if contribution["invalid_weights"]:
+                    invalid_reason = "invalid weight"
+                else:
+                    invalid_reason = "invalid choice"
+            else:
+                for c in range(choice_count):
+                    running[c] += contribution["tallies"][c]
+                cast += 1
+        leader, leader_votes, margin = _leader(running)
+        detail = _timeline_choice_label(ballot, choices, mode) + " · `%s`" % short
+        if invalid_reason is not None:
+            detail += " · invalid: %s (not counted)" % invalid_reason
+        events.append({
+            "seq": index,
+            "kind": "ballot",
+            "nullifier": short,
+            "choice": ballot["choice"],
+            "choice_label": _timeline_choice_label(ballot, choices, mode),
+            "detail": detail,
+            "tallies": list(running),
+            "leader": leader,
+            "leader_name": choices[leader],
+            "leader_votes": leader_votes,
+            "margin": margin,
+            "ballots_cast": cast,
+            "turnout_pct": _turnout(cast),
+            "valid": invalid_reason is None,
+            "invalid_reason": invalid_reason,
+        })
+        if quorum and not quorum_hit and cast >= quorum:
+            quorum_hit = True
+            milestones.append({
+                "seq": index,
+                "kind": "quorum_reached",
+                "detail": "Quorum of %d reached at ballot %d (%d %s cast)."
+                % (quorum, index, cast, "ballot" if cast == 1 else "ballots"),
+            })
+        if previous_leader is not None and leader != previous_leader:
+            if leader_votes == running[previous_leader]:
+                milestones.append({
+                    "seq": index,
+                    "kind": "leader_change",
+                    "detail": "Lead changed at ballot %d: %s took the lead on the "
+                    "tie-break (both %d %s)."
+                    % (index, choices[leader], leader_votes, unit),
+                })
+            else:
+                milestones.append({
+                    "seq": index,
+                    "kind": "leader_change",
+                    "detail": "Lead changed at ballot %d: %s (%d %s) overtook %s (%d %s)."
+                    % (
+                        index,
+                        choices[leader], leader_votes, unit,
+                        choices[previous_leader], running[previous_leader], unit,
+                    ),
+                })
+        previous_leader = leader
+    leader, leader_votes, margin = _leader(running)
+    if results.get("cancelled"):
+        closing_kind = "cancelled"
+        closing_detail = "Election cancelled — no winner."
+    elif results.get("finalized"):
+        closing_kind = "finalized"
+        closing_detail = (
+            "Winner: %s (choice %d) — %d %s, margin %d over the runner-up."
+            % (choices[leader], leader, leader_votes, unit, margin)
+        )
+    else:
+        closing_kind = "live"
+        closing_detail = (
+            "Not finalized — live leader: %s (choice %d) with %d %s, margin %d. "
+            "These are the live recomputed figures, not a final result."
+            % (choices[leader], leader, leader_votes, unit, margin)
+        )
+    final = {
+        "seq": len(ballots) + 1,
+        "kind": closing_kind,
+        "detail": closing_detail,
+        "tallies": list(running),
+        "leader": leader,
+        "leader_name": choices[leader],
+        "leader_votes": leader_votes,
+        "margin": margin,
+        "ballots_cast": cast,
+        "turnout_pct": _turnout(cast),
+    }
+    events.append(final)
+    checks = verification["checks"]
+    return {
+        "election_id": election_id,
+        "title": title,
+        "mode": mode,
+        "status": status,
+        "choices": list(choices),
+        "registered_voters": registered,
+        "quorum": quorum,
+        "events": events,
+        "milestones": milestones,
+        "final": final,
+        "verification_valid": verification["valid"],
+        "verification_passed": sum(1 for value in checks.values() if value),
+        "verification_total": len(checks),
+        "verification_checks": dict(checks),
+        "verification_note": verification.get("note"),
+    }
+
+
+def build_timeline(results, ballots, voters, election_id, mode="single", verification=None):
+    """Render a publishable Markdown timeline for one election.
+
+    The events table walks the election in ballot-chain order — created,
+    every ballot with the running tallies and the leader after it, and
+    the closing event — with the quorum and leader-change milestones
+    underneath and the verification table at the end. Like
+    ``build_report``, every figure is recomputed from the ballots by
+    ``timeline_events``, never copied from the export, so a tampered
+    export shows the ballots' figures and a FAIL verdict, and the
+    command exits 1. The timeline carries no wall-clock times: the
+    export has none, so the events are numbered in chain order and the
+    output says so.
+    """
+    timeline = timeline_events(results, ballots, voters, election_id, mode=mode, verification=verification)
+    title = timeline["title"]
+    unit = _REPORT_UNITS.get(timeline["mode"], "Votes")
+    lines = ["# Election timeline: %s" % _report_escape(title), ""]
+    lines.append(
+        "Election %d · mode %s · %s"
+        % (timeline["election_id"], timeline["mode"], timeline["status"])
+    )
+    lines.append("")
+    lines.append(
+        "Ordered by ballot-chain sequence — the export carries no "
+        "wall-clock timestamps, so events are numbered in the order "
+        "the ballots were cast, not timed."
+    )
+    lines.append("")
+    lines.append("## Events")
+    lines.append("")
+    lines.append("| Seq | Event | Detail | Tallies | Leader |")
+    lines.append("| ---: | --- | --- | ---: | --- |")
+    for event in timeline["events"]:
+        tallies = "–".join(str(t) for t in event["tallies"])
+        if event["kind"] == "created":
+            name = "Election created"
+            leader_cell = "—"
+        elif event["kind"] == "ballot":
+            name = "Ballot %d%s" % (
+                event["seq"], " (invalid)" if not event["valid"] else ""
+            )
+            leader_cell = "%s (%d)" % (
+                _report_escape(event["leader_name"]), event["leader_votes"]
+            )
+        else:
+            name = {
+                "finalized": "Finalized",
+                "cancelled": "Cancelled",
+                "live": "Not finalized",
+            }[event["kind"]]
+            leader_cell = "%s (%d)" % (
+                _report_escape(event["leader_name"]), event["leader_votes"]
+            )
+        lines.append(
+            "| %d | %s | %s | %s | %s |"
+            % (
+                event["seq"],
+                name,
+                _report_escape(event["detail"]),
+                tallies,
+                leader_cell,
+            )
+        )
+    lines.append("")
+    lines.append("## Milestones")
+    lines.append("")
+    if timeline["milestones"]:
+        for milestone in timeline["milestones"]:
+            lines.append("- %s" % milestone["detail"])
+    else:
+        lines.append(
+            "No milestones: the quorum was never reached and the leader "
+            "never changed."
+        )
+    lines.append("")
+    lines.append("## Verification")
+    lines.append("")
+    lines.append(
+        "All figures above are recomputed from the ballot list, not copied "
+        "from the export."
+    )
+    lines.append("")
+    lines.append("| Check | Result |")
+    lines.append("| --- | --- |")
+    for name, value in timeline["verification_checks"].items():
+        lines.append("| %s | %s |" % (name, "PASS" if value else "FAIL"))
+    lines.append("")
+    lines.append(
+        "**Verdict: %s — %d/%d checks passed.**"
+        % (
+            "PASS" if timeline["verification_valid"] else "FAIL",
+            timeline["verification_passed"],
+            timeline["verification_total"],
+        )
+    )
+    attestation = results.get("attestation")
+    if isinstance(attestation, str) and attestation.startswith("0x") and attestation != "0x" + "00" * 32:
+        lines.append("")
+        lines.append("- Attestation (anchored on-chain): `%s`" % attestation)
+    chain_head = results.get("ballot_chain_head")
+    if isinstance(chain_head, str) and chain_head.startswith("0x") and chain_head != "0x" + "00" * 32:
+        lines.append("- Ballot chain head: `%s`" % chain_head)
+    note = timeline.get("verification_note")
+    if note:
+        lines.append("")
+        lines.append(note)
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    lines.append(
+        "_Generated by `tools/voter_tool.py timeline`. Re-verify with "
+        "`audit-results` (needs the voter set) or `verify-archive` "
+        "(archive only)._"
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def simulate_election(
     voter_count: int,
     choice_count: int,
@@ -2208,6 +2564,21 @@ def main(argv: list[str] | None = None) -> int:
                            help="number of top choices to rank on each side (1 = the winner)")
     compare_p.add_argument("--out", default=None, help="where to write the comparison (default: print to stdout)")
 
+    timeline_p = sub.add_parser(
+        "timeline",
+        help="render the election timeline as Markdown: every ballot in chain order with running tallies (exit 1 when verification fails)",
+    )
+    timeline_p.add_argument("--results", default=None, help="export JSON from script/ExportResults.s.sol")
+    timeline_p.add_argument("--ballots", default=None, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    timeline_p.add_argument("--voters", default=None, help="voter-set JSON file")
+    timeline_p.add_argument("--archive", default=None,
+                            help="archive JSON written by the archive command (alternative to --results/--ballots/--voters)")
+    timeline_p.add_argument("--election-id", type=int, default=None,
+                            help="election id (default: the one in the archive; required without --archive)")
+    timeline_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                            help="voting mode (default single; the export's mode field wins when present)")
+    timeline_p.add_argument("--out", default=None, help="where to write the timeline (default: print to stdout)")
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -2492,6 +2863,59 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(markdown)
             return 0 if comparison["both_verified"] else 1
+        elif args.command == "timeline":
+            if args.archive is not None:
+                if args.results is not None or args.ballots is not None or args.voters is not None:
+                    raise ValueError("timeline takes either --archive or --results/--ballots/--voters, not both")
+                with open(args.archive, encoding="utf-8") as handle:
+                    archive = json.load(handle)
+                result = verify_archive(archive, election_id=args.election_id)
+                results = archive["election"]
+                ballot_list = archive["ballots"]
+                # The archive carries commitments, not nullifier secrets,
+                # so the phantom-vote check cannot run from it: say so in
+                # the timeline instead of silently dropping the check.
+                verification = {
+                    "checks": result["checks"],
+                    "valid": result["valid"],
+                    "note": (
+                        "Note: this timeline was built from an archive, so the "
+                        "phantom-vote check (every ballot from a registered "
+                        "voter) could not run — archives carry commitments, "
+                        "not nullifier secrets. Run `audit-results` with the "
+                        "voter set for the full check."
+                    ),
+                }
+                markdown = build_timeline(
+                    results, ballot_list, [], result["election_id"],
+                    mode=result["mode"], verification=verification,
+                )
+                valid = result["valid"]
+                election_id = result["election_id"]
+            else:
+                if args.results is None or args.ballots is None or args.voters is None:
+                    raise ValueError("timeline needs --results, --ballots and --voters, or --archive")
+                if args.election_id is None:
+                    raise ValueError("timeline needs --election-id without --archive")
+                with open(args.results, encoding="utf-8") as handle:
+                    results = json.load(handle)
+                with open(args.ballots, encoding="utf-8") as handle:
+                    ballot_list = json.load(handle)["ballots"]
+                voters = load_voter_set(args.voters)
+                verification = audit_results(results, ballot_list, voters, args.election_id, mode=args.mode)
+                markdown = build_timeline(
+                    results, ballot_list, voters, args.election_id,
+                    mode=args.mode, verification=verification,
+                )
+                valid = verification["valid"]
+                election_id = args.election_id
+            if args.out is not None:
+                with open(args.out, "w", encoding="utf-8") as handle:
+                    handle.write(markdown)
+                print(json.dumps({"timeline": args.out, "election_id": election_id, "valid": valid}, indent=2))
+            else:
+                print(markdown)
+            return 0 if valid else 1
         elif args.command == "ballot-chain":
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]

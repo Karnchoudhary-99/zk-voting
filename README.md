@@ -37,6 +37,7 @@ a counter.
 - [x] Election archive (one self-contained JSON file per election — export + ballots + voter commitments, manifest-sealed, verifiable offline from public data)
 - [x] Election report (publishable Markdown report — recomputed result table, winner/top-k, turnout, quorum, verification verdict; full-triple and archive inputs)
 - [x] Election comparison (side-by-side Markdown comparison of two elections — headline table, per-choice tallies with deltas, MATCH/DIFFER/FAIL verdict; export-triple and archive inputs per side)
+- [x] Election timeline (Markdown timeline of one election — created event, every ballot in chain order with running tallies and the leader after it, quorum/leader-change milestones, verification verdict; invalid ballots listed but never counted; export-triple and archive inputs)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md), re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified), re-run 2026-11-26 (308 Foundry + 111 pytest green, 29 invariants, demo + audit + archive verified, docs/self-review.md) and re-run 2026-11-27 (308 Foundry + 123 pytest green, 29 invariants, demo + audit + archive + report verified, docs/self-review.md) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -619,6 +620,31 @@ FAIL verdicts, the delta table, the mode and choice-list cases, the
 cancelled and tampered sides, top-k and the CLI paths; a committed
 example lives in `tools/fixtures/election-compare.example.md`.
 
+## Election timeline (done)
+
+`tools/voter_tool.py timeline` walks one election ballot by ballot as
+Markdown: the created event, every ballot in chain order with the
+running tallies and the leader after it, and the closing event — with
+the quorum milestone (the first ballot that clears the quorum) and the
+leader-change milestones underneath, and the verification table at the
+end. Like the report and the comparison, every figure is recomputed
+from the ballots by `timeline_events`, never copied from the export —
+so a tampered export shows the ballots' figures and a FAIL verdict,
+and the command exits 1. An invalid ballot — a duplicate nullifier, an
+out-of-range choice, a bad weight — is listed in the table but never
+counted, so its row shows the tallies unchanged. The timeline takes
+the export triple (`--results` / `--ballots` / `--voters`,
+`--election-id`) or an archive (`--archive`, the election id read from
+the file), and from an archive it says plainly that the phantom-vote
+check could not run from public data alone. The timeline carries no
+wall-clock times: the export has none, so the events are numbered in
+chain order and the output says so. Seventeen pytest tests cover the
+running tallies and leader, the quorum and leader-change milestones,
+the cancelled and unfinalized closings, the tampered export, the
+invalid-ballot cases, ranked and weighted modes, the archive path and
+the CLI paths; a committed example lives in
+`tools/fixtures/election-timeline.example.md`.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
@@ -743,7 +769,7 @@ voter-root fix (8), results attestation (12), ballot chain (11), export results 
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
 election discovery (7), challenge window (12), turnout stats (13),
 vote delegation (23), multi-winner top-k (14), system invariants (29, stateful fuzz:
-256 runs x depth 100); plus 137 pytest tests for the Python tooling.
+256 runs x depth 100); plus 154 pytest tests for the Python tooling.
 
 ## License
 
