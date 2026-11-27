@@ -3288,3 +3288,88 @@ def test_build_results_csv_empty_ballots():
     assert rows[1] == ["0", "Red Rover", "0", "0.00"]
     assert rows[2] == ["1", "Blue Rover", "0", "0.00"]
     assert rows[3] == ["TOTAL", "", "0", "100.00"]
+
+
+def test_cli_export_csv_full_path(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_path, ballots_path, voters_path, _ = _write_receipt_triple(tmp_path)
+    out_dir = tmp_path / "csv"
+    run = _run_cli(
+        "export-csv", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+        "--out-dir", str(out_dir), cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["election_id"] == 1
+    assert summary["ballots"] == 3
+    assert summary["choices"] == 2
+    assert summary["valid"] is True
+    assert summary["failed_checks"] == []
+    assert summary["files"] == ["ballots.csv", "results.csv"]
+    ballots_csv = (out_dir / "ballots.csv").read_text(encoding="utf-8")
+    assert ballots_csv.startswith("index,nullifier,choice,choice_label,weight,vote_data,receipt\n")
+    assert ballots_csv.count("\n") == 4
+    results_csv = (out_dir / "results.csv").read_text(encoding="utf-8")
+    assert "0,Red Rover,2,66.67" in results_csv
+    assert "TOTAL,,3,100.00" in results_csv
+
+
+def test_cli_export_csv_archive_path(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(_archive_fixture()), encoding="utf-8")
+    out_dir = tmp_path / "csv"
+    run = _run_cli(
+        "export-csv", "--archive", str(archive_file),
+        "--out-dir", str(out_dir), cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["valid"] is True
+    assert (out_dir / "ballots.csv").exists()
+    assert (out_dir / "results.csv").exists()
+
+
+def test_cli_export_csv_tampered_archive_exits_1_writes_files(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    archive = _archive_fixture()
+    archive["election"]["tallies"] = [1, 2]
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(archive), encoding="utf-8")
+    out_dir = tmp_path / "csv"
+    run = _run_cli(
+        "export-csv", "--archive", str(archive_file),
+        "--out-dir", str(out_dir), cwd=repo,
+    )
+    assert run.returncode == 1
+    summary = json.loads(run.stdout)
+    assert summary["valid"] is False
+    assert "attestation_matches" in summary["failed_checks"]
+    # The files still show the ballots' figures, not the tampered export.
+    results_csv = (out_dir / "results.csv").read_text(encoding="utf-8")
+    assert "0,Red Rover,2,66.67" in results_csv
+
+
+def test_cli_export_csv_rejects_mixed_or_missing_inputs(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_path, ballots_path, voters_path, _ = _write_receipt_triple(tmp_path)
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(_archive_fixture()), encoding="utf-8")
+    out_dir = tmp_path / "csv"
+    run = _run_cli(
+        "export-csv", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--out-dir", str(out_dir), cwd=repo,
+    )
+    assert run.returncode == 2
+    run = _run_cli(
+        "export-csv", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+        "--archive", str(archive_file), "--out-dir", str(out_dir), cwd=repo,
+    )
+    assert run.returncode == 2
+    run = _run_cli(
+        "export-csv", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--election-id", "1", "--out-dir", str(out_dir), cwd=repo,
+    )
+    assert run.returncode == 2
