@@ -43,12 +43,15 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py report --results exports/election-1-results.json \\
         --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json --election-id 1
     python3 tools/voter_tool.py report --archive election-1-archive.json --election-id 1
+    python3 tools/voter_tool.py digest --archive election-1-archive.json --archive election-2-archive.json
+    python3 tools/voter_tool.py digest --dir archives/
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import re
 import sys
@@ -2189,9 +2192,10 @@ def build_digest(summaries):
     lines = [
         "# Election digest",
         "",
-        "%d elections · %d ballots cast · %d/%d verified"
+        "%d %s · %d ballots cast · %d/%d verified"
         % (
             digest["elections"],
+            "election" if digest["elections"] == 1 else "elections",
             digest["ballots_cast"],
             digest["verified"],
             digest["elections"],
@@ -2717,6 +2721,18 @@ def main(argv: list[str] | None = None) -> int:
                             help="voting mode (default single; the export's mode field wins when present)")
     timeline_p.add_argument("--out", default=None, help="where to write the timeline (default: print to stdout)")
 
+    digest_p = sub.add_parser(
+        "digest",
+        help="render a Markdown digest over several election archives: one row per election, totals and an ALL VERIFIED / SOME FAILED verdict (exit 1 when any verification fails)",
+    )
+    digest_p.add_argument("--archive", action="append", default=None,
+                          help="archive JSON written by the archive command (repeatable)")
+    digest_p.add_argument("--dir", default=None,
+                          help="directory of archive JSON files (every *.json in it is read, sorted by name)")
+    digest_p.add_argument("--seats", type=int, default=1,
+                          help="number of top choices to rank on each side (1 = the winner)")
+    digest_p.add_argument("--out", default=None, help="where to write the digest (default: print to stdout)")
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -3054,6 +3070,66 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(markdown)
             return 0 if valid else 1
+        elif args.command == "digest":
+            paths: list[str] = []
+            if args.archive:
+                paths.extend(args.archive)
+            if args.dir is not None:
+                if not os.path.isdir(args.dir):
+                    raise ValueError("digest --dir is not a directory: %s" % args.dir)
+                paths.extend(
+                    os.path.join(args.dir, name)
+                    for name in sorted(os.listdir(args.dir))
+                    if name.endswith(".json") and os.path.isfile(os.path.join(args.dir, name))
+                )
+            seen: set[str] = set()
+            unique_paths = []
+            for path in paths:
+                resolved = os.path.abspath(path)
+                if resolved not in seen:
+                    seen.add(resolved)
+                    unique_paths.append(path)
+            if not unique_paths:
+                raise ValueError("digest needs --archive or --dir with archive files")
+            summaries = []
+            for path in unique_paths:
+                with open(path, encoding="utf-8") as handle:
+                    archive = json.load(handle)
+                result = verify_archive(archive)
+                # The archive carries commitments, not nullifier secrets,
+                # so the phantom-vote check cannot run from it: say so in
+                # the digest instead of silently dropping the check.
+                verification = {
+                    "checks": result["checks"],
+                    "valid": result["valid"],
+                    "note": (
+                        "Note: election %d was digested from an archive, so the "
+                        "phantom-vote check (every ballot from a registered "
+                        "voter) could not run — archives carry commitments, "
+                        "not nullifier secrets. Run `audit-results` with the "
+                        "voter set for the full check." % result["election_id"]
+                    ),
+                }
+                summaries.append(summarize_election(
+                    archive["election"], archive["ballots"], [], result["election_id"],
+                    mode=result["mode"], seats=args.seats, verification=verification,
+                ))
+            digest = digest_elections(summaries)
+            markdown = build_digest(summaries)
+            if args.out is not None:
+                with open(args.out, "w", encoding="utf-8") as handle:
+                    handle.write(markdown)
+                print(json.dumps({
+                    "digest": args.out,
+                    "elections": digest["election_ids"],
+                    "verified": digest["verified"],
+                    "total": digest["elections"],
+                    "valid": digest["all_verified"],
+                    "verdict": digest["verdict"],
+                }, indent=2))
+            else:
+                print(markdown)
+            return 0 if digest["all_verified"] else 1
         elif args.command == "ballot-chain":
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]
