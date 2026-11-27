@@ -23,6 +23,7 @@ from voter_tool import (  # noqa: E402
     audit_results,
     build_archive,
     build_compare,
+    build_digest,
     build_report,
     build_timeline,
     ballot_vote_data,
@@ -39,6 +40,7 @@ from voter_tool import (  # noqa: E402
     compute_nullifier,
     compute_stats,
     compute_weighted_leaf,
+    digest_elections,
     generate_voter_set,
     keccak256,
     load_voter_set,
@@ -2620,3 +2622,209 @@ def test_cli_timeline_rejects_mixed_or_missing_inputs(tmp_path):
     assert run.returncode == 2
     run = _run_cli("timeline", "--results", str(results_file), "--election-id", "1", cwd=repo)
     assert run.returncode == 2
+
+
+# --- Election digest --------------------------------------------------------
+
+
+def _digest_summaries():
+    """Two simulated elections: Council round 1 (seed 7) and round 2 (seed 11)."""
+    first = simulate_election(10, 3, seed=7, election_id=2, turnout=0.8)
+    second = simulate_election(10, 3, seed=11, election_id=3, turnout=0.8)
+    a = summarize_election(
+        _simulated_results(first, "Council round 1", 2, "single", 0),
+        first["ballots"], first["voters"], 2,
+    )
+    b = summarize_election(
+        _simulated_results(second, "Council round 2", 3, "single", 0),
+        second["ballots"], second["voters"], 3,
+    )
+    return a, b
+
+
+def test_digest_orders_by_election_id_and_totals():
+    a, b = _digest_summaries()
+    digest = digest_elections([b, a])
+    assert digest["elections"] == 2
+    assert digest["election_ids"] == [2, 3]
+    assert digest["verified"] == 2
+    assert digest["failed_ids"] == []
+    assert digest["all_verified"] is True
+    assert digest["verdict"] == "ALL VERIFIED"
+    assert digest["ballots_cast"] == 16
+    assert digest["registered_voters"] == 20
+    assert digest["finalized"] == 2
+    assert digest["cancelled"] == 0
+    assert digest["not_finalized"] == 0
+    markdown = build_digest([b, a])
+    assert markdown.startswith("# Election digest\n\n2 elections · 16 ballots cast · 2/2 verified")
+    assert "| 2 | Council round 1 | single | Finalized | 8 | 80.00% | none set | A | PASS 12/12 |" in markdown
+    assert "| 3 | Council round 2 | single | Finalized | 8 | 80.00% | none set | A | PASS 12/12 |" in markdown
+    assert markdown.index("| 2 | Council round 1") < markdown.index("| 3 | Council round 2")
+    assert "- Elections: 2 (2 finalized, 0 cancelled, 0 not finalized)" in markdown
+    assert "- Ballots cast: 16 of 20 registered voters" in markdown
+    assert "- Verified: 2/2" in markdown
+    assert "**Verdict: ALL VERIFIED.**" in markdown
+
+
+def test_digest_failed_election_names_it_and_verdict():
+    a, _ = _digest_summaries()
+    second = simulate_election(10, 3, seed=11, election_id=3, turnout=0.8)
+    results = _simulated_results(second, "Council round 2", 3, "single", 0)
+    results["tallies"] = [0, 8, 0]
+    results["winning_choice"] = 1
+    bad = summarize_election(results, second["ballots"], second["voters"], 3)
+    assert bad["verification_valid"] is False
+    digest = digest_elections([a, bad])
+    assert digest["verified"] == 1
+    assert digest["failed_ids"] == [3]
+    assert digest["all_verified"] is False
+    assert digest["verdict"] == "SOME FAILED"
+    markdown = build_digest([a, bad])
+    assert "**Verdict: SOME FAILED.**" in markdown
+    assert "- Failed verification: election 3" in markdown
+    # The row still shows the ballots' recomputed figures, not the export's.
+    assert "| 3 | Council round 2 | single | Finalized | 8 | 80.00% | none set | A |" in markdown
+
+
+def test_digest_cancelled_and_unfinalized_counts():
+    first = simulate_election(10, 3, seed=7, election_id=2, turnout=0.8)
+    second = simulate_election(10, 3, seed=11, election_id=3, turnout=0.8)
+    third = simulate_election(10, 3, seed=13, election_id=4, turnout=0.8)
+    a = summarize_election(
+        _simulated_results(first, "Council round 1", 2, "single", 0),
+        first["ballots"], first["voters"], 2,
+    )
+    cancelled_results = _simulated_results(second, "Council round 2", 3, "single", 0)
+    cancelled_results["cancelled"] = True
+    b = summarize_election(cancelled_results, second["ballots"], second["voters"], 3)
+    live_results = _simulated_results(third, "Council round 3", 4, "single", 0)
+    live_results["finalized"] = False
+    c = summarize_election(live_results, third["ballots"], third["voters"], 4)
+    digest = digest_elections([a, b, c])
+    assert digest["finalized"] == 1
+    assert digest["cancelled"] == 1
+    assert digest["not_finalized"] == 1
+    markdown = build_digest([a, b, c])
+    assert "- Elections: 3 (1 finalized, 1 cancelled, 1 not finalized)" in markdown
+    assert "| 3 | Council round 2 | single | Cancelled | 8 | 80.00% | none set | — (cancelled) |" in markdown
+    assert "| 4 | Council round 3 | single | Not finalized | 8 | 80.00% | none set | A (live leader) |" in markdown
+
+
+def test_digest_rejects_empty_and_duplicate_ids():
+    with pytest.raises(ValueError, match="at least one"):
+        digest_elections([])
+    with pytest.raises(ValueError, match="at least one"):
+        build_digest([])
+    a, _ = _digest_summaries()
+    with pytest.raises(ValueError, match="got election 2 twice"):
+        digest_elections([a, a])
+
+
+def test_digest_fixture_matches_rebuilt_digest():
+    fixture = Path(__file__).resolve().parent / "fixtures" / "election-digest.example.md"
+    a, b = _digest_summaries()
+    assert build_digest([a, b]) == fixture.read_text(encoding="utf-8")
+
+
+def test_digest_escapes_pipe_in_title():
+    a, _ = _digest_summaries()
+    piped = dict(a, title="Council | round 1")
+    assert "| Council \\| round 1 |" in build_digest([piped])
+
+
+def test_digest_top_seats_lists_winners():
+    first = simulate_election(10, 3, seed=7, election_id=2, turnout=0.8)
+    ranked = summarize_election(
+        _simulated_results(first, "Council round 1", 2, "single", 0),
+        first["ballots"], first["voters"], 2, seats=2,
+    )
+    assert "1. A, 2. " in build_digest([ranked])
+
+
+def _write_digest_archives(tmp_path):
+    """Write two archive files (elections 1 and 2); return their paths."""
+    paths = []
+    for election_id in (1, 2):
+        archive = _archive_fixture(election_id)
+        path = tmp_path / ("election-%d-archive.json" % election_id)
+        path.write_text(json.dumps(archive), encoding="utf-8")
+        paths.append(path)
+    return paths
+
+
+def test_cli_digest_archives_and_out_file(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    first, second = _write_digest_archives(tmp_path)
+    run = _run_cli("digest", "--archive", str(first), "--archive", str(second), cwd=repo)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("# Election digest\n\n2 elections · 6 ballots cast · 2/2 verified")
+    assert "| 1 | Best Mars Rover | single | Finalized | 3 | 60.00% | 2 (met) | Red Rover | PASS 13/13 |" in run.stdout
+    assert "| 2 | Best Mars Rover | single | Finalized | 3 | 60.00% | 2 (met) | Red Rover | PASS 13/13 |" in run.stdout
+    assert "phantom-vote check" in run.stdout
+    assert "**Verdict: ALL VERIFIED.**" in run.stdout
+    out_file = tmp_path / "digest.md"
+    run = _run_cli(
+        "digest", "--archive", str(first), "--archive", str(second),
+        "--out", str(out_file), cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["elections"] == [1, 2]
+    assert summary["verified"] == 2
+    assert summary["total"] == 2
+    assert summary["valid"] is True
+    assert summary["verdict"] == "ALL VERIFIED"
+    assert out_file.read_text(encoding="utf-8").startswith("# Election digest")
+
+
+def test_cli_digest_dir(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    archives_dir = tmp_path / "archives"
+    archives_dir.mkdir()
+    _write_digest_archives(archives_dir)
+    run = _run_cli("digest", "--dir", str(archives_dir), cwd=repo)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("# Election digest\n\n2 elections · 6 ballots cast · 2/2 verified")
+    assert "**Verdict: ALL VERIFIED.**" in run.stdout
+
+
+def test_cli_digest_tampered_archive_exits_1(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    archive = _archive_fixture()
+    archive["election"]["tallies"] = [1, 2]
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(archive), encoding="utf-8")
+    run = _run_cli("digest", "--archive", str(archive_file), cwd=repo)
+    assert run.returncode == 1
+    assert "**Verdict: SOME FAILED.**" in run.stdout
+    assert "- Failed verification: election 1" in run.stdout
+
+
+def test_cli_digest_same_file_twice_reads_once(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(_archive_fixture()), encoding="utf-8")
+    run = _run_cli("digest", "--archive", str(archive_file), "--archive", str(archive_file), cwd=repo)
+    assert run.returncode == 0, run.stderr
+    assert "1 election · 3 ballots cast · 1/1 verified" in run.stdout
+
+
+def test_cli_digest_rejects_missing_and_duplicate_election(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    run = _run_cli("digest", cwd=repo)
+    assert run.returncode == 2
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    run = _run_cli("digest", "--dir", str(empty_dir), cwd=repo)
+    assert run.returncode == 2
+    run = _run_cli("digest", "--dir", str(tmp_path / "nope"), cwd=repo)
+    assert run.returncode == 2
+    archive = _archive_fixture()
+    first = tmp_path / "a.json"
+    second = tmp_path / "b.json"
+    first.write_text(json.dumps(archive), encoding="utf-8")
+    second.write_text(json.dumps(archive), encoding="utf-8")
+    run = _run_cli("digest", "--archive", str(first), "--archive", str(second), cwd=repo)
+    assert run.returncode == 2
+    assert "got election 1 twice" in run.stderr
