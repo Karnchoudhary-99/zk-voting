@@ -22,10 +22,12 @@ from voter_tool import (  # noqa: E402
     audit_ballots,
     audit_results,
     build_archive,
+    build_ballot_csv,
     build_compare,
     build_digest,
     build_receipt_report,
     build_report,
+    build_results_csv,
     build_timeline,
     ballot_vote_data,
     bind_choice_weight,
@@ -3167,3 +3169,122 @@ def test_receipt_fixture_matches_rebuilt_report():
     fixture = Path(__file__).resolve().parent / "fixtures" / "election-receipt.example.md"
     results, ballots, voters, receipt = _receipt_fixture()
     assert build_receipt_report(results, ballots, voters, receipt, 1) == fixture.read_text(encoding="utf-8")
+
+
+def _parse_csv(text):
+    import csv as csv_module
+
+    return list(csv_module.reader(text.splitlines()))
+
+
+def test_build_ballot_csv_rows_and_receipts():
+    results, ballots, voters = _audit_fixture()
+    rows = _parse_csv(build_ballot_csv(results, ballots, 1))
+    assert rows[0] == ["index", "nullifier", "choice", "choice_label", "weight", "vote_data", "receipt"]
+    assert len(rows) == 4
+    assert rows[1][0] == "1"
+    assert rows[1][1] == ballots[0]["nullifier"]
+    assert rows[1][2] == "0"
+    assert rows[1][3] == "choice 0 (Red Rover)"
+    assert rows[1][4] == ""
+    assert rows[1][5] == "0"
+    assert rows[1][6] == "0x" + receipt_for_ballot(ballots[0], 1).hex()
+    assert rows[2][6] == "0x" + receipt_for_ballot(ballots[1], 1).hex()
+    assert rows[3][2] == "0"
+
+
+def test_build_ballot_csv_escapes_commas_in_choice_names():
+    results, ballots, _ = _audit_fixture()
+    comma = dict(results, choices=["Red, Rover", 'Blue "Rover"'])
+    rows = _parse_csv(build_ballot_csv(comma, ballots, 1))
+    assert rows[1][3] == "choice 0 (Red, Rover)"
+    assert rows[2][3] == 'choice 1 (Blue "Rover")'
+    # The raw text quotes the cells, so a spreadsheet reads them back whole.
+    assert '"choice 0 (Red, Rover)"' in build_ballot_csv(comma, ballots, 1)
+
+
+def test_build_ballot_csv_ranked_mode():
+    simulated = simulate_election(6, 3, seed=5, election_id=3, mode="ranked")
+    results = _simulated_results(simulated, "Ranked council", 3, "ranked", 2)
+    rows = _parse_csv(build_ballot_csv(results, simulated["ballots"], 3, mode="ranked"))
+    first = simulated["ballots"][0]
+    assert rows[1][2] == ">".join(str(c) for c in first["choice"])
+    assert rows[1][3].startswith("ranks ")
+    assert rows[1][5] == str(pack_ranking(first["choice"]))
+    assert rows[1][6] == "0x" + receipt_for_ballot(first, 3, "ranked").hex()
+
+
+def test_build_ballot_csv_weighted_mode():
+    simulated = simulate_election(6, 3, seed=5, election_id=3, mode="weighted")
+    results = _simulated_results(simulated, "Weighted council", 3, "weighted", 3)
+    rows = _parse_csv(build_ballot_csv(results, simulated["ballots"], 3, mode="weighted"))
+    first = simulated["ballots"][0]
+    assert rows[1][4] == str(first["weight"])
+    assert rows[1][5] == str(bind_choice_weight(first["choice"], first["weight"]))
+
+
+def test_build_ballot_csv_invalid_ballot_leaves_derived_cells_blank():
+    results, ballots, _ = _audit_fixture()
+    bad_rank = {
+        "nullifier": "0x" + compute_nullifier(0xDEAD, 1).hex(),
+        "choice": [0, 0, 1],
+    }
+    ranked_results = dict(results, choices=["A", "B", "C"])
+    ranked_ballots = [
+        {"nullifier": b["nullifier"], "choice": [0, 1, 2]} for b in ballots
+    ]
+    rows = _parse_csv(build_ballot_csv(ranked_results, ranked_ballots + [bad_rank], 1, mode="ranked"))
+    assert rows[4][2] == "0>0>1"
+    assert rows[4][5] == ""
+    assert rows[4][6] == ""
+    # An out-of-range integer choice still derives both: the receipt
+    # binds the vote data as published; the audit says it did not count.
+    bad_choice = dict(ballots[1], choice=99)
+    rows = _parse_csv(build_ballot_csv(results, ballots + [bad_choice], 1))
+    assert rows[4][5] == "99"
+    assert rows[4][6] == "0x" + receipt_for_ballot(bad_choice, 1).hex()
+
+
+def test_build_results_csv_tallies_and_shares():
+    results, ballots, _ = _audit_fixture()
+    rows = _parse_csv(build_results_csv(results, ballots, 1))
+    assert rows[0] == ["choice_index", "choice", "votes", "share_pct"]
+    assert rows[1] == ["0", "Red Rover", "2", "66.67"]
+    assert rows[2] == ["1", "Blue Rover", "1", "33.33"]
+    assert rows[3] == ["TOTAL", "", "3", "100.00"]
+
+
+def test_build_results_csv_tampered_export_shows_ballot_figures():
+    results, ballots, _ = _audit_fixture()
+    tampered = dict(results, tallies=[0, 3], winning_choice=1)
+    rows = _parse_csv(build_results_csv(tampered, ballots, 1))
+    assert rows[1] == ["0", "Red Rover", "2", "66.67"]
+    assert rows[3] == ["TOTAL", "", "3", "100.00"]
+
+
+def test_build_results_csv_approval_shares_of_tally_total():
+    simulated = simulate_election(10, 3, seed=7, election_id=2, mode="approval", turnout=0.8)
+    results = _simulated_results(simulated, "Approval council", 2, "approval", 1)
+    rows = _parse_csv(build_results_csv(results, simulated["ballots"], 2, mode="approval"))
+    votes = [int(row[2]) for row in rows[1:-1]]
+    assert votes == simulated["tallies"]
+    assert sum(votes) >= simulated["total_votes"]
+    assert rows[-1] == ["TOTAL", "", str(sum(votes)), "100.00"]
+    # Two-decimal rounding can leave the shares a cent off 100.
+    assert abs(sum(float(row[3]) for row in rows[1:-1]) - 100.0) < 0.02
+
+
+def test_build_results_csv_ranked_borda_points():
+    simulated = simulate_election(6, 3, seed=5, election_id=3, mode="ranked")
+    results = _simulated_results(simulated, "Ranked council", 3, "ranked", 2)
+    rows = _parse_csv(build_results_csv(results, simulated["ballots"], 3, mode="ranked"))
+    assert [int(row[2]) for row in rows[1:-1]] == simulated["tallies"]
+    assert rows[-1][2] == str(sum(simulated["tallies"]))
+
+
+def test_build_results_csv_empty_ballots():
+    results, _, _ = _audit_fixture()
+    rows = _parse_csv(build_results_csv(results, [], 1))
+    assert rows[1] == ["0", "Red Rover", "0", "0.00"]
+    assert rows[2] == ["1", "Blue Rover", "0", "0.00"]
+    assert rows[3] == ["TOTAL", "", "0", "100.00"]
