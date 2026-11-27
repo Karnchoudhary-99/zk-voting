@@ -105,6 +105,27 @@ python3 tools/voter_tool.py compare \
 # -> # Election comparison: ... A committed example lives in
 #    tools/fixtures/election-compare.example.md.
 
+# 6f. Walk the election ballot by ballot as a Markdown timeline: the
+#    created event, every ballot in chain order with the running
+#    tallies and the leader after it, and the closing event — with
+#    the quorum and leader-change milestones underneath and the
+#    verification table at the end. Every figure is recomputed from
+#    the ballots, never copied from the export, so a tampered export
+#    still shows the ballots' figures and a FAIL verdict (exit 1);
+#    an invalid ballot (duplicate nullifier, out-of-range choice,
+#    bad weight) is listed but never counted. From an archive
+#    instead, --archive reads the self-contained file and says
+#    plainly that the phantom-vote check could not run from it.
+#    The timeline carries no wall-clock times: the export has none,
+#    so the events are numbered in chain order and the output says so.
+python3 tools/voter_tool.py timeline \
+  --results exports/election-1-results.json \
+  --ballots exports/election-1-ballots.json --voters voters.json \
+  --election-id 1 --out election-1-timeline.md
+python3 tools/voter_tool.py timeline --archive election-1-archive.json
+# -> # Election timeline: ... A committed example lives in
+#    tools/fixtures/election-timeline.example.md.
+
 # 7. Dry-run a whole election off-chain first (no chain needed):
 #    10 voters, 3 choices, 80% turnout, reproducible with --seed 7.
 #    Writes the voter set and the ballots, prints the tally and the
