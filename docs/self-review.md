@@ -1,3 +1,46 @@
+# Self-review checklist — 2026-11-27 (re-run)
+
+Re-run on a fresh clone (`/tmp/zk-voting-review4`) of `main` at PR #46.
+The 2026-11-26 review predates PR #46 — the election report — so the
+checklist was re-run in full before the public flip. The flip itself
+waits for the pace window (earliest ~2026-11-28); this checklist only
+verifies the repo is ready for it.
+
+## Results
+
+| Check | Result |
+|---|---|
+| Fresh clone builds (`forge build`) | ✅ clean (only pre-existing `block.timestamp` lints — voting windows are by design) |
+| `forge fmt --check` | ✅ clean |
+| Foundry suite (`forge test`) | ✅ 308 passed, 0 failed (23 suites, incl. 29 fuzz invariants, 256 runs × depth 100, 0 reverts) |
+| Python suite (`pytest tools/test_voter_tool.py`) | ✅ 123 passed |
+| Demo (`forge script script/Demo.s.sol`) | ✅ runs end-to-end: all twenty walkthroughs finalize with the expected winners (council 2) |
+| Export audit (`audit-results` on `exports/election-1-*.json`) | ✅ valid, all 12 checks pass |
+| Archive (`archive` + `verify-archive` on the same export) | ✅ valid, all 13 checks pass |
+| Election report (`report` on the same export, `--archive` on the fixture) | ✅ valid: export report 12/12 PASS, archive report 13/13 PASS with the phantom-check note |
+| README test counts (308 Foundry + 123 pytest) | ✅ match the suite |
+| Gas report vs `forge build --sizes` | ✅ matches (ZkVoting 22,428 B runtime, deploy 6,412,550 gas; 2,148 B EIP-170 margin) |
+| EIP-170 size limit (24,576 B runtime) | ✅ all contracts under it (largest: ZkVoting 22,428 B) |
+| LICENSE | ✅ MIT, present |
+| `.gitignore` | ✅ sane (`out/`, `cache/`, `__pycache__/`, `exports/`, `*.log`) |
+| TODO / FIXME stubs | ✅ none (the only hit is this checklist's own row text) |
+| Secrets / keys / tokens in the tree | ✅ none (hex values found are public test vectors: attestation hash, chain head, fixture commitments) |
+| Tracked binaries | ✅ none (65 tracked files, all source/docs; `lib/forge-std` is a submodule) |
+| Honest limitations documented | ✅ placeholder trusted-setup key, keccak256 instead of Poseidon, no circuit yet, archive cannot re-check phantom votes, report recomputes from ballots (README + gas report + tooling docs) |
+
+## Findings
+
+None. Note for the flip: GitHub Actions is billing-blocked at the
+account level (PR #46 CI also failed in 2 s with zero steps executed),
+so CI has not run on `main` since PR #40. The merges since then were
+verified locally per the #36 precedent. Karn needs to fix the
+billing/spending limit on return and re-run CI on `main` after the flip.
+
+## Previous review (2026-11-26, PR #44)
+
+- Fresh-clone verification at 308 Foundry + 111 pytest green.
+- The election report (PR #46) is the only change since; this re-run covers it.
+
 # Self-review checklist — 2026-11-26 (re-run)
 
 Re-run on a fresh clone (`/tmp/zk-voting-review3`) of `main` at PR #44.
