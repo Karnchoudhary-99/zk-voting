@@ -100,6 +100,7 @@ __all__ = [
     "verify_receipt",
     "build_receipt_report",
     "build_ballot_csv",
+    "build_results_csv",
     "digest_elections",
     "build_digest",
 ]
@@ -2569,6 +2570,36 @@ def build_ballot_csv(results, ballots, election_id, mode="single"):
             vote_data,
             receipt,
         ])
+    return rows.getvalue()
+
+
+def build_results_csv(results, ballots, election_id, mode="single"):
+    """Render the recomputed result as CSV, one row per choice.
+
+    Columns: ``choice_index``, ``choice`` (the choice name as
+    exported), ``votes`` and ``share_pct`` (the share of the tally
+    total, two decimals). The tallies are recomputed from the ballots
+    by ``audit_ballots`` — never copied from the export — so a
+    tampered export still shows the ballots' figures. A ``TOTAL`` row
+    closes the table with the sum of the votes column and 100.00%.
+    In approval mode the tallies can sum to more than the ballot
+    count (one ballot approves several choices) and in ranked mode
+    they are Borda points, so the share is of the tally total, not
+    of the ballots cast.
+    """
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    choice_count = len(results["choices"])
+    recomputed = audit_ballots(ballots, choice_count, mode=mode)
+    total = sum(recomputed["tallies"])
+    rows = io.StringIO()
+    writer = csv.writer(rows, lineterminator="\n")
+    writer.writerow(["choice_index", "choice", "votes", "share_pct"])
+    for index, (choice, votes) in enumerate(zip(results["choices"], recomputed["tallies"])):
+        share = (100.0 * votes / total) if total else 0.0
+        writer.writerow([index, choice, votes, "%.2f" % share])
+    writer.writerow(["TOTAL", "", total, "100.00"])
     return rows.getvalue()
 
 
