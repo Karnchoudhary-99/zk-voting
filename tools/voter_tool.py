@@ -40,6 +40,9 @@ Usage (from the repo root)::
         --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json \\
         --election-id 1 --out election-1-archive.json
     python3 tools/voter_tool.py verify-archive --archive election-1-archive.json
+    python3 tools/voter_tool.py report --results exports/election-1-results.json \\
+        --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json --election-id 1
+    python3 tools/voter_tool.py report --archive election-1-archive.json --election-id 1
 """
 
 from __future__ import annotations
@@ -84,6 +87,7 @@ __all__ = [
     "compute_ballot_chain",
     "build_archive",
     "verify_archive",
+    "build_report",
 ]
 
 #: Voting modes by name, in ``ZkVoting.VotingMode`` enum order.
@@ -1326,6 +1330,198 @@ def verify_archive(archive: dict, election_id: int | None = None) -> dict:
     }
 
 
+#: Tally-unit label per voting mode, for the report's results table.
+_REPORT_UNITS = {
+    "single": "Votes",
+    "approval": "Approvals",
+    "ranked": "Borda points",
+    "weighted": "Weight",
+}
+
+
+def _report_escape(text) -> str:
+    """Escape a choice name for a Markdown table cell."""
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def build_report(results, ballots, voters, election_id, mode="single", seats=1, verification=None):
+    """Render a publishable Markdown report for one election.
+
+    ``results``, ``ballots`` and ``voters`` are the same triple
+    ``audit_results`` / ``compute_stats`` / ``top_winners`` read: the
+    JSON ``script/ExportResults.s.sol`` writes, the ballot list
+    collected from ``BallotCast`` events, and the authority's voter
+    set. Nothing here trusts the export's tallies — the result table,
+    the winner, the turnout and the top-k ranking are all recomputed
+    from the ballots with ``compute_stats`` / ``top_winners``, so a
+    tampered export reports the ballots' figures and the verification
+    section says FAIL.
+
+    ``verification`` is the audit verdict to report: when omitted it
+    is computed here with ``audit_results`` (which needs the voter
+    set); the archive path passes the ``verify_archive`` result
+    instead, with ``voters`` as an empty list — the registered-voter
+    count then comes from the export's declared count, and the
+    verification ``note`` must say plainly that the phantom-vote
+    check cannot run from an archive (archives carry commitments,
+    not nullifier secrets). A caller passing ``verification`` is
+    responsible for that note; this function renders whatever
+    ``verification`` carries, including its ``note`` verbatim.
+
+    ``seats`` is the number of top choices to rank (1 = the winner).
+    In ranked mode the table counts Borda points, in approval mode
+    approvals, in weighted mode weight — the unit is labelled, never
+    silently called "votes". A cancelled election reports no winner;
+    an election that is not finalized reports the live leader and
+    says so, instead of presenting a final result.
+    """
+    # The export's mode is the on-chain truth when present.
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    choices = results.get("choices") or []
+    if not choices:
+        raise ValueError("results need at least one choice")
+    if seats < 1 or seats > len(choices):
+        raise ValueError(f"seats must be between 1 and {len(choices)}, got {seats}")
+    if verification is None:
+        if not voters:
+            raise ValueError(
+                "build_report needs a voter set, or a verification result "
+                "(archive path: pass verify_archive's result)"
+            )
+        verification = audit_results(results, ballots, voters, election_id, mode=mode)
+    stats = compute_stats(results, ballots, voters, election_id, mode=mode)
+    winners = (
+        top_winners(results, ballots, voters, election_id, seats, mode=mode)
+        if seats > 1
+        else None
+    )
+    checks = verification["checks"]
+    passed = sum(1 for value in checks.values() if value)
+    title = results.get("title") or "Election %d" % election_id
+    unit = _REPORT_UNITS.get(mode, "Votes")
+    if results.get("cancelled"):
+        status = "Cancelled"
+    elif results.get("finalized"):
+        status = "Finalized"
+    else:
+        status = "Not finalized"
+
+    lines = ["# Election report: %s" % _report_escape(title), ""]
+    lines.append("Election %d · mode %s · %s" % (election_id, mode, status))
+    lines.append("")
+    lines.append("## Result")
+    lines.append("")
+    lines.append("| Choice | %s | Share |" % unit)
+    lines.append("| --- | ---: | ---: |")
+    for share in stats["shares"]:
+        lines.append(
+            "| %s | %d | %.2f%% |"
+            % (_report_escape(share["name"]), share["votes"], share["share_bps"] / 100)
+        )
+    lines.append("")
+    leader_name = _report_escape(stats["shares"][stats["leader"]]["name"])
+    if results.get("cancelled"):
+        lines.append("No winner: the election was cancelled.")
+    elif not results.get("finalized"):
+        lines.append(
+            "Current leader: **%s** (choice %d) — %d %s, margin %d over the "
+            "runner-up. These are the live recomputed figures, not a final result."
+            % (
+                leader_name,
+                stats["leader"],
+                stats["leader_votes"],
+                unit.lower(),
+                stats["margin"],
+            )
+        )
+    elif winners is not None:
+        lines.append("Top %d choices:" % winners["seats"])
+        lines.append("")
+        for rank, winner in enumerate(winners["winners"], start=1):
+            lines.append(
+                "%d. **%s** (choice %d) — %d %s"
+                % (rank, _report_escape(winner["name"]), winner["choice"], winner["votes"], unit.lower())
+            )
+        lines.append("")
+        if winners["next_votes"] is None:
+            lines.append("Every choice won a seat.")
+        else:
+            lines.append(
+                "Cutoff: %d %s; the best non-winner has %d, so the margin for "
+                "the last seat is %d."
+                % (winners["cutoff_votes"], unit.lower(), winners["next_votes"], winners["margin"])
+            )
+    else:
+        lines.append(
+            "Winner: **%s** (choice %d) — %d %s, margin %d over the runner-up."
+            % (
+                leader_name,
+                stats["leader"],
+                stats["leader_votes"],
+                unit.lower(),
+                stats["margin"],
+            )
+        )
+    lines.append("")
+    lines.append("## Turnout")
+    lines.append("")
+    lines.append(
+        "- Ballots cast: %d of %d registered voters (%.2f%% turnout)"
+        % (stats["ballots_cast"], stats["registered_voters"], stats["turnout_pct"])
+    )
+    if stats["quorum"]:
+        lines.append(
+            "- Quorum: %d (%s — %d ballots cast)"
+            % (
+                stats["quorum"],
+                "met" if stats["quorum_met"] else "not met",
+                stats["ballots_cast"],
+            )
+        )
+    else:
+        lines.append("- Quorum: none set")
+    lines.append("")
+    lines.append("## Verification")
+    lines.append("")
+    lines.append(
+        "All figures above are recomputed from the ballot list, not copied "
+        "from the export."
+    )
+    lines.append("")
+    lines.append("| Check | Result |")
+    lines.append("| --- | --- |")
+    for name, value in checks.items():
+        lines.append("| %s | %s |" % (name, "PASS" if value else "FAIL"))
+    lines.append("")
+    lines.append(
+        "**Verdict: %s — %d/%d checks passed.**"
+        % ("PASS" if verification["valid"] else "FAIL", passed, len(checks))
+    )
+    attestation = results.get("attestation")
+    if isinstance(attestation, str) and attestation.startswith("0x") and attestation != "0x" + "00" * 32:
+        lines.append("")
+        lines.append("- Attestation (anchored on-chain): `%s`" % attestation)
+    chain_head = results.get("ballot_chain_head")
+    if isinstance(chain_head, str) and chain_head.startswith("0x") and chain_head != "0x" + "00" * 32:
+        lines.append("- Ballot chain head: `%s`" % chain_head)
+    note = verification.get("note")
+    if note:
+        lines.append("")
+        lines.append(note)
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    lines.append(
+        "_Generated by `tools/voter_tool.py report`. Re-verify with "
+        "`audit-results` (needs the voter set) or `verify-archive` "
+        "(archive only)._"
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def simulate_election(
     voter_count: int,
     choice_count: int,
@@ -1713,6 +1909,22 @@ def main(argv: list[str] | None = None) -> int:
     verify_archive_p.add_argument("--election-id", type=int, default=None,
                                   help="election id (default: the one in the archive)")
 
+    report_p = sub.add_parser(
+        "report",
+        help="render a publishable Markdown election report (exit 1 when verification fails)",
+    )
+    report_p.add_argument("--results", default=None, help="export JSON from script/ExportResults.s.sol")
+    report_p.add_argument("--ballots", default=None, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    report_p.add_argument("--voters", default=None, help="voter-set JSON file")
+    report_p.add_argument("--archive", default=None,
+                          help="archive JSON written by the archive command (alternative to --results/--ballots/--voters)")
+    report_p.add_argument("--election-id", type=int, default=None,
+                          help="election id (default: the one in the archive; required without --archive)")
+    report_p.add_argument("--seats", type=int, default=1, help="number of top choices to rank (1 = the winner)")
+    report_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                          help="voting mode (default single; the export's mode field wins when present)")
+    report_p.add_argument("--out", default=None, help="where to write the report (default: print to stdout)")
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -1874,6 +2086,59 @@ def main(argv: list[str] | None = None) -> int:
             result = verify_archive(archive, election_id=args.election_id)
             print(json.dumps(result, indent=2))
             return 0 if result["valid"] else 1
+        elif args.command == "report":
+            if args.archive is not None:
+                if args.results is not None or args.ballots is not None or args.voters is not None:
+                    raise ValueError("report takes either --archive or --results/--ballots/--voters, not both")
+                with open(args.archive, encoding="utf-8") as handle:
+                    archive = json.load(handle)
+                result = verify_archive(archive, election_id=args.election_id)
+                results = archive["election"]
+                ballot_list = archive["ballots"]
+                # The archive carries commitments, not nullifier secrets,
+                # so the phantom-vote check cannot run from it: say so in
+                # the report instead of silently dropping the check.
+                verification = {
+                    "checks": result["checks"],
+                    "valid": result["valid"],
+                    "note": (
+                        "Note: this report was built from an archive, so the "
+                        "phantom-vote check (every ballot from a registered "
+                        "voter) could not run — archives carry commitments, "
+                        "not nullifier secrets. Run `audit-results` with the "
+                        "voter set for the full check."
+                    ),
+                }
+                report = build_report(
+                    results, ballot_list, [], result["election_id"],
+                    mode=result["mode"], seats=args.seats, verification=verification,
+                )
+                valid = result["valid"]
+                election_id = result["election_id"]
+            else:
+                if args.results is None or args.ballots is None or args.voters is None:
+                    raise ValueError("report needs --results, --ballots and --voters, or --archive")
+                if args.election_id is None:
+                    raise ValueError("report needs --election-id without --archive")
+                with open(args.results, encoding="utf-8") as handle:
+                    results = json.load(handle)
+                with open(args.ballots, encoding="utf-8") as handle:
+                    ballot_list = json.load(handle)["ballots"]
+                voters = load_voter_set(args.voters)
+                verification = audit_results(results, ballot_list, voters, args.election_id, mode=args.mode)
+                report = build_report(
+                    results, ballot_list, voters, args.election_id,
+                    mode=args.mode, seats=args.seats, verification=verification,
+                )
+                valid = verification["valid"]
+                election_id = args.election_id
+            if args.out is not None:
+                with open(args.out, "w", encoding="utf-8") as handle:
+                    handle.write(report)
+                print(json.dumps({"report": args.out, "election_id": election_id, "valid": valid}, indent=2))
+            else:
+                print(report)
+            return 0 if valid else 1
         elif args.command == "ballot-chain":
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]

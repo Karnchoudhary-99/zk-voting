@@ -35,6 +35,7 @@ a counter.
 - [x] Vote delegation (delegateVote, revokeDelegation, castDelegatedVote, fuzz + demo step 19 + tooling mirror)
 - [x] Multi-winner top-k (`topWinners` ranks the top k choices by tally in any mode, fuzz + tooling mirror + demo step 20)
 - [x] Election archive (one self-contained JSON file per election — export + ballots + voter commitments, manifest-sealed, verifiable offline from public data)
+- [x] Election report (publishable Markdown report — recomputed result table, winner/top-k, turnout, quorum, verification verdict; full-triple and archive inputs)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md), re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified) and re-run 2026-11-26 (308 Foundry + 111 pytest green, 29 invariants, demo + audit + archive verified, docs/self-review.md) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -568,6 +569,27 @@ Fifteen pytest tests cover the round trip, weighted mode, every
 tamper case and the CLI exit codes; a committed example lives in
 `tools/fixtures/election-archive.example.json`.
 
+## Election report (done)
+
+`tools/voter_tool.py report` renders a publishable Markdown report
+for one election: the result table (votes, or Borda points in ranked
+mode, approvals in approval mode, weight in weighted mode — the unit
+is labelled, never silently called "votes"), the winner or the top-k
+ranking with `--seats`, turnout and quorum, and the verification
+table with the attestation hash and ballot-chain head when the export
+anchors them. Every figure is recomputed from the ballot list with
+`compute_stats` / `top_winners` / `audit_results`, never copied from
+the export — so a tampered export still shows the ballots' figures
+and a FAIL verdict, and the command exits 1, so a bad report is never
+silently published as clean. A cancelled election reports no winner;
+an election that is not finalized reports the live leader and says
+so. From an archive (`report --archive`, the election id is read
+from the file) the report says plainly that the phantom-vote check
+could not run from public data alone. Twelve pytest tests cover the
+valid, tampered, cancelled, unfinalized, top-k, ranked and archive
+paths and the CLI exit codes; a committed example lives in
+`tools/fixtures/election-report.example.md`.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
@@ -692,7 +714,7 @@ voter-root fix (8), results attestation (12), ballot chain (11), export results 
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
 election discovery (7), challenge window (12), turnout stats (13),
 vote delegation (23), multi-winner top-k (14), system invariants (29, stateful fuzz:
-256 runs x depth 100); plus 111 pytest tests for the Python tooling.
+256 runs x depth 100); plus 123 pytest tests for the Python tooling.
 
 ## License
 
