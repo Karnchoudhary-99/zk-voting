@@ -478,6 +478,32 @@ python3 tools/voter_tool.py verify-receipt --archive election-1-archive.json \
 #    tools/fixtures/election-receipt.example.md.
 ```
 
+When several voters ask at once, verify the whole batch in one run —
+one row per receipt (COUNTED, FOUND BUT NOT COUNTED, or NOT FOUND,
+with the ballot's position and choice when found), the per-verdict
+counts, and any receipt submitted twice in the batch (one nullifier
+cannot honestly produce the same receipt twice). The verdict is ALL
+COUNTED only when every receipt is COUNTED and the batch holds no
+duplicates, otherwise SOME FAILED (exit 1). `--receipt` is repeatable;
+`--receipts` reads a file holding `{"receipts": ["0x...", ...]}` or a
+bare list. From an archive instead, `--archive` reads the
+self-contained file and says plainly that the registered-voter check
+could not run from it; a failed archive verification is warned about
+in the report and fails the exit code:
+
+```sh
+python3 tools/voter_tool.py verify-receipts \
+  --results exports/election-1-results.json \
+  --ballots exports/election-1-ballots.json --voters voters.json \
+  --election-id 1 --receipt 0x... --receipt 0x... --out election-1-receipts.md
+python3 tools/voter_tool.py verify-receipts --archive election-1-archive.json \
+  --receipts receipts.json
+# -> # Batch ballot receipt verification: ... with an ALL COUNTED /
+#    SOME FAILED verdict (exit 1 when any receipt fails or is
+#    duplicated). A committed example lives in
+#    tools/fixtures/election-receipts.example.md.
+```
+
 Export an election as CSV for auditors — `ballots.csv` (one row per
 ballot: index, nullifier, choice, choice label, weight, vote data,
 receipt) and `results.csv` (one row per choice with the recomputed
