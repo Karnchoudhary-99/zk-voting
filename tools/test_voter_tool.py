@@ -22,6 +22,7 @@ from voter_tool import (  # noqa: E402
     audit_ballots,
     audit_results,
     build_archive,
+    build_report,
     ballot_vote_data,
     bind_choice_weight,
     bind_choice_delegate,
@@ -1877,3 +1878,204 @@ def test_archive_fixture_verifies():
     assert report["valid"] is True
     assert report["election_id"] == 7
     assert report["recomputed"]["total_votes"] == 4
+
+
+# --- Election reports -------------------------------------------------------
+
+
+def _simulated_results(simulated, title, election_id, mode_name, mode_value):
+    """Export-shaped results dict for a simulated election."""
+    return {
+        "election_id": election_id,
+        "title": title,
+        "choices": ["A", "B", "C"][: len(simulated["tallies"])],
+        "voter_root": simulated["voter_root"],
+        "tallies": simulated["tallies"],
+        "total_votes": simulated["total_votes"],
+        "winning_choice": simulated["winning_choice"],
+        "quorum": simulated.get("quorum", 0),
+        "registered_voters": len(simulated["voters"]),
+        "finalized": True,
+        "cancelled": False,
+        "mode": mode_value,
+        "attestation": "0x" + compute_attestation_hash(
+            election_id, mode_name, bytes.fromhex(simulated["voter_root"][2:]),
+            simulated["tallies"], simulated["total_votes"],
+            simulated["winning_choice"], simulated.get("quorum", 0),
+        ).hex(),
+        "ballot_chain_head": simulated["ballot_chain_head"],
+    }
+
+
+def test_build_report_valid_election():
+    results, ballots, voters = _audit_fixture()
+    report = build_report(results, ballots, voters, 1)
+    assert report.startswith("# Election report: Best Mars Rover\n")
+    assert "Election 1 · mode single · Finalized" in report
+    assert "| Red Rover | 2 | 66.66% |" in report
+    assert "| Blue Rover | 1 | 33.33% |" in report
+    assert "Winner: **Red Rover** (choice 0) — 2 votes, margin 1 over the runner-up." in report
+    assert "- Ballots cast: 3 of 5 registered voters (60.00% turnout)" in report
+    assert "- Quorum: none set" in report
+    assert "**Verdict: PASS — 8/8 checks passed.**" in report
+    assert "| tallies_match | PASS |" in report
+
+
+def test_build_report_tampered_export_reports_ballots_figures_and_fail():
+    results, ballots, voters = _audit_fixture()
+    results["tallies"] = [1, 2]
+    results["winning_choice"] = 1
+    report = build_report(results, ballots, voters, 1)
+    # The table still shows the ballots' recomputed figures, not the export's.
+    assert "| Red Rover | 2 | 66.66% |" in report
+    assert "Winner: **Red Rover** (choice 0)" in report
+    assert "| tallies_match | FAIL |" in report
+    assert "| winner_matches | FAIL |" in report
+    assert "**Verdict: FAIL" in report
+
+
+def test_build_report_cancelled_and_unfinalized():
+    results, ballots, voters = _audit_fixture()
+    cancelled = dict(results, cancelled=True)
+    assert "No winner: the election was cancelled." in build_report(cancelled, ballots, voters, 1)
+    assert "Cancelled" in build_report(cancelled, ballots, voters, 1)
+    live = dict(results, finalized=False)
+    report = build_report(live, ballots, voters, 1)
+    assert "Current leader: **Red Rover** (choice 0)" in report
+    assert "not a final result" in report
+    assert "| finalized | FAIL |" in report
+
+
+def test_build_report_top_seats_and_quorum():
+    simulated = simulate_election(10, 3, seed=7, election_id=2, turnout=0.8, quorum=8)
+    results = _simulated_results(simulated, "Council", 2, "single", 0)
+    report = build_report(results, simulated["ballots"], simulated["voters"], 2, seats=2)
+    assert "Top 2 choices:" in report
+    assert "Cutoff:" in report
+    assert "the margin for the last seat is" in report
+    assert "- Quorum: 8 (met" in report
+    assert "Attestation (anchored on-chain)" in report
+    assert "Ballot chain head:" in report
+    assert "**Verdict: PASS" in report
+
+
+def test_build_report_ranked_mode_labels_borda_points():
+    simulated = simulate_election(10, 3, seed=7, election_id=3, turnout=0.8, mode="ranked")
+    results = _simulated_results(simulated, "Ranked council", 3, "ranked", 2)
+    report = build_report(results, simulated["ballots"], simulated["voters"], 3)
+    assert "| Choice | Borda points | Share |" in report
+    assert "Borda points" in report
+    assert "**Verdict: PASS" in report
+
+
+def test_build_report_rejects_bad_seats_and_missing_voters():
+    results, ballots, voters = _audit_fixture()
+    with pytest.raises(ValueError):
+        build_report(results, ballots, voters, 1, seats=0)
+    with pytest.raises(ValueError):
+        build_report(results, ballots, voters, 1, seats=3)
+    with pytest.raises(ValueError):
+        build_report(results, ballots, [], 1)
+    with pytest.raises(ValueError):
+        build_report(dict(results, choices=[]), ballots, voters, 1)
+
+
+def test_build_report_escapes_pipe_in_choice_name():
+    results, ballots, voters = _audit_fixture()
+    results["choices"] = ["Red | Rover", "Blue Rover"]
+    report = build_report(results, ballots, voters, 1)
+    assert "| Red \\| Rover | 2 | 66.66% |" in report
+    # The escaped pipe is still a "|" character: 4 cell boundaries + 1 escaped.
+    rows = [line for line in report.splitlines() if line.startswith("| Red")]
+    assert len(rows) == 1 and rows[0].count("|") == 5
+
+
+def test_build_report_from_archive_marks_phantom_check_unavailable():
+    archive = _archive_fixture()
+    verification = verify_archive(archive)
+    verification = {
+        "checks": verification["checks"],
+        "valid": verification["valid"],
+        "note": "phantom-vote check could not run from an archive",
+    }
+    report = build_report(
+        archive["election"], archive["ballots"], [], archive["election"]["election_id"],
+        verification=verification,
+    )
+    assert "phantom-vote check could not run from an archive" in report
+    assert "**Verdict: PASS" in report
+    assert "- Ballots cast: 3 of 5 registered voters (60.00% turnout)" in report
+
+
+def _write_report_fixture(tmp_path):
+    """Write the _audit_fixture triple to files; return the paths."""
+    results, ballots, voters = _audit_fixture()
+    results_file = tmp_path / "results.json"
+    ballots_file = tmp_path / "ballots.json"
+    voters_file = tmp_path / "voters.json"
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    ballots_file.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+    save_voter_set(str(voters_file), voters)
+    return results_file, ballots_file, voters_file
+
+
+def test_cli_report_full_path_and_out_file(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_file, ballots_file, voters_file = _write_report_fixture(tmp_path)
+    run = _run_cli(
+        "report", "--results", str(results_file), "--ballots", str(ballots_file),
+        "--voters", str(voters_file), "--election-id", "1", cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("# Election report: Best Mars Rover")
+    assert "**Verdict: PASS" in run.stdout
+    out_file = tmp_path / "report.md"
+    run = _run_cli(
+        "report", "--results", str(results_file), "--ballots", str(ballots_file),
+        "--voters", str(voters_file), "--election-id", "1", "--out", str(out_file),
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["valid"] is True
+    assert out_file.read_text(encoding="utf-8").startswith("# Election report: Best Mars Rover")
+
+
+def test_cli_report_tampered_export_exits_1(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_file, ballots_file, voters_file = _write_report_fixture(tmp_path)
+    results = json.loads(results_file.read_text(encoding="utf-8"))
+    results["tallies"] = [1, 2]
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    run = _run_cli(
+        "report", "--results", str(results_file), "--ballots", str(ballots_file),
+        "--voters", str(voters_file), "--election-id", "1", cwd=repo,
+    )
+    assert run.returncode == 1
+    assert "**Verdict: FAIL" in run.stdout
+    assert "| Red Rover | 2 | 66.66% |" in run.stdout
+
+
+def test_cli_report_archive_path(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    archive = _archive_fixture()
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(archive), encoding="utf-8")
+    run = _run_cli("report", "--archive", str(archive_file), "--election-id", "1", cwd=repo)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("# Election report: Best Mars Rover")
+    assert "phantom-vote check" in run.stdout
+    assert "**Verdict: PASS" in run.stdout
+
+
+def test_cli_report_rejects_mixed_or_missing_inputs(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_file, ballots_file, voters_file = _write_report_fixture(tmp_path)
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(_archive_fixture()), encoding="utf-8")
+    run = _run_cli(
+        "report", "--archive", str(archive_file), "--results", str(results_file),
+        "--election-id", "1", cwd=repo,
+    )
+    assert run.returncode == 2
+    run = _run_cli("report", "--results", str(results_file), "--election-id", "1", cwd=repo)
+    assert run.returncode == 2
