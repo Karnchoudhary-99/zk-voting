@@ -45,6 +45,10 @@ Usage (from the repo root)::
     python3 tools/voter_tool.py report --archive election-1-archive.json --election-id 1
     python3 tools/voter_tool.py digest --archive election-1-archive.json --archive election-2-archive.json
     python3 tools/voter_tool.py digest --dir archives/
+    python3 tools/voter_tool.py verify-receipt --results exports/election-1-results.json \\
+        --ballots exports/election-1-ballots.json --voters tools/fixtures/voter-set.json \\
+        --election-id 1 --receipt 0x...
+    python3 tools/voter_tool.py verify-receipt --archive election-1-archive.json --receipt 0x...
 """
 
 from __future__ import annotations
@@ -91,6 +95,8 @@ __all__ = [
     "build_archive",
     "verify_archive",
     "build_report",
+    "verify_receipt",
+    "build_receipt_report",
     "digest_elections",
     "build_digest",
 ]
@@ -2268,6 +2274,114 @@ def build_digest(summaries):
     )
     lines.append("")
     return "\n".join(lines)
+
+
+def verify_receipt(results, ballots, voters, receipt, election_id, mode="single"):
+    """Verify one ballot receipt against the published ballots.
+
+    ``receipt`` is the ``0x...`` hex string (or raw bytes) a voter
+    computed with the ``receipt`` command from their nullifier secret
+    and choice. ``results`` / ``ballots`` are the export pair
+    ``audit-results`` reads; ``voters`` is the authority's voter set,
+    or ``None`` when there is none — an archive carries commitments,
+    not nullifier secrets, so the registered-voter check cannot run
+    from it and is skipped with a note instead of silently dropped.
+
+    Checks, each reported by name in ``checks``:
+
+    * the export's election id is the one the receipt was computed for;
+    * a published ballot has this receipt (the receipt binds the
+      nullifier, the vote data and the election id, so a match means
+      the ballot is in the published list);
+    * the matched ballot was actually counted — a duplicate nullifier
+      or an invalid choice means the receipt is present but the ballot
+      did not contribute to the tally, so ``counted`` is False;
+    * the election was actually finalized and not cancelled;
+    * when a voter set is given, the matched ballot's nullifier
+      derives from a registered voter's nullifier secret for this
+      election — a receipt from outside the voter set fails even
+      when the ballot is in the list.
+
+    When the export carries a ``mode`` (``script/ResultsJson.sol``
+    writes the ``VotingMode`` enum value), that mode governs the
+    verification — it is the on-chain truth — and the ``mode``
+    argument is only a fallback for exports written before the field
+    existed.
+
+    ``valid`` is True only when every check passes. Unlike
+    ``check-receipt`` (a one-line presence check), this also says
+    whether the ballot was counted, and it works from an archive.
+    """
+    if isinstance(receipt, str):
+        if not receipt.startswith("0x"):
+            raise ValueError("receipt must be a 0x-prefixed hex string or bytes")
+        try:
+            receipt_bytes = bytes.fromhex(receipt[2:])
+        except ValueError:
+            raise ValueError("receipt is not valid hex: %r" % (receipt,)) from None
+    elif isinstance(receipt, (bytes, bytearray)):
+        receipt_bytes = bytes(receipt)
+    else:
+        raise ValueError("receipt must be a 0x-prefixed hex string or bytes")
+    if len(receipt_bytes) != 32:
+        raise ValueError("receipt must be 32 bytes, got %d" % len(receipt_bytes))
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    choice_count = len(results["choices"])
+    matched = None
+    position = None
+    for index, ballot in enumerate(ballots):
+        if receipt_for_ballot(ballot, election_id, mode) == receipt_bytes:
+            matched = ballot
+            position = index + 1
+            break
+    counted = False
+    if matched is not None:
+        alone = audit_ballots([matched], choice_count, mode=mode)
+        occurrences = sum(
+            1 for ballot in ballots if ballot["nullifier"] == matched["nullifier"]
+        )
+        # A duplicated nullifier is flagged by the audit but still adds
+        # to its tally in audit_ballots, so "counted" needs the
+        # occurrence check: with two copies of the same ballot, neither
+        # copy can claim to be the one that was counted.
+        counted = alone["valid"] and occurrences == 1
+    checks = {
+        "election_id_matches": results.get("election_id") == election_id,
+        "receipt_found": matched is not None,
+        "ballot_counted": counted,
+        "election_finalized": bool(results.get("finalized"))
+        and not bool(results.get("cancelled")),
+    }
+    note = None
+    if voters is None:
+        note = (
+            "Note: no voter set was given, so the registered-voter check "
+            "(the matched ballot's nullifier derives from a registered "
+            "voter) could not run. Run `verify-receipt` with --voters for "
+            "the full check."
+        )
+    else:
+        allowed_nullifiers = {
+            compute_nullifier(int(v["nullifier_secret"], 16), election_id).hex()
+            for v in voters
+        }
+        checks["nullifier_from_registered_voter"] = (
+            matched is not None
+            and matched["nullifier"][2:].lower() in allowed_nullifiers
+        )
+    return {
+        "receipt": "0x" + receipt_bytes.hex(),
+        "election_id": election_id,
+        "found": matched is not None,
+        "counted": counted,
+        "position": position,
+        "ballot": matched,
+        "checks": checks,
+        "valid": all(checks.values()),
+        "note": note,
+    }
 
 
 def simulate_election(
