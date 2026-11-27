@@ -384,6 +384,29 @@ python3 tools/voter_tool.py report \
 #    public data alone.
 ```
 
+Compare two elections side by side — a re-run against its source, or
+two rounds of a council — as one Markdown comparison: the headline
+table (title, mode, status, choices, ballots, turnout, quorum,
+winner, margin, verification) and the per-choice tally table with the
+B−A delta when both sides share the mode and the choice list. Each
+side takes the export triple or an archive, and `--seats` ranks the
+top-k on each side instead of the winner:
+
+```sh
+python3 tools/voter_tool.py compare \
+  --results-a exports/election-<id>-results.json \
+  --ballots-a exports/election-<id>-ballots.json --voters-a <voter-set.json> \
+  --election-id-a <id> --archive-b election-<id>-archive.json
+# -> # Election comparison: ... with a MATCH/DIFFER/FAIL verdict
+#    (exit 1 on FAIL — a tampered export shows the ballots' figures
+#    and FAILs, so a bad comparison is never silently published as
+#    clean; a difference in winner or turnout is a finding, verdict
+#    DIFFER, not an error). A cancelled election has no winner and
+#    cannot verify as a finalized result, so it compares as FAIL.
+#    Different modes mean different tally units, so no delta is
+#    shown; different choice lists mean no per-choice table.
+```
+
 ## 7. Re-run an election (clone)
 
 A finished or cancelled election can be re-run without retyping
