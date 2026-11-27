@@ -3311,6 +3311,12 @@ def test_cli_verify_receipts_rejects_mixed_or_missing_inputs(tmp_path):
     assert run.returncode == 2
 
 
+def test_receipts_fixture_matches_rebuilt_report():
+    fixture = Path(__file__).resolve().parent / "fixtures" / "election-receipts.example.md"
+    results, ballots, voters, receipts = _receipts_fixture()
+    assert build_receipts_report(results, ballots, voters, receipts, 1) == fixture.read_text(encoding="utf-8")
+
+
 def test_receipt_fixture_matches_rebuilt_report():
     fixture = Path(__file__).resolve().parent / "fixtures" / "election-receipt.example.md"
     results, ballots, voters, receipt = _receipt_fixture()
