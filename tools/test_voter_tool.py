@@ -24,6 +24,7 @@ from voter_tool import (  # noqa: E402
     build_archive,
     build_compare,
     build_digest,
+    build_receipt_report,
     build_report,
     build_timeline,
     ballot_vote_data,
@@ -57,6 +58,7 @@ from voter_tool import (  # noqa: E402
     unpack_ranking,
     verify_archive,
     verify_proof,
+    verify_receipt,
     voter_commitments,
     voter_weighted_leaves,
 )
@@ -2828,3 +2830,130 @@ def test_cli_digest_rejects_missing_and_duplicate_election(tmp_path):
     run = _run_cli("digest", "--archive", str(first), "--archive", str(second), cwd=repo)
     assert run.returncode == 2
     assert "got election 1 twice" in run.stderr
+
+
+def _receipt_fixture(election_id=1):
+    """A valid triple plus the receipt of its second ballot (choice 1)."""
+    results, ballots, voters = _audit_fixture(election_id)
+    receipt = "0x" + receipt_for_ballot(ballots[1], election_id).hex()
+    return results, ballots, voters, receipt
+
+
+def test_verify_receipt_counted_ballot_passes():
+    results, ballots, voters, receipt = _receipt_fixture()
+    report = verify_receipt(results, ballots, voters, receipt, 1)
+    assert report["valid"] is True
+    assert report["found"] is True
+    assert report["counted"] is True
+    assert report["position"] == 2
+    assert report["ballot"] == ballots[1]
+    assert report["receipt"] == receipt
+    assert all(report["checks"].values())
+    assert report["checks"]["nullifier_from_registered_voter"] is True
+    assert report["note"] is None
+    # Raw bytes work the same as the hex string.
+    raw = verify_receipt(results, ballots, voters, bytes.fromhex(receipt[2:]), 1)
+    assert raw["valid"] is True
+
+
+def test_verify_receipt_absent_receipt_fails():
+    results, ballots, voters, _ = _receipt_fixture()
+    report = verify_receipt(results, ballots, voters, "0x" + "00" * 32, 1)
+    assert report["valid"] is False
+    assert report["found"] is False
+    assert report["counted"] is False
+    assert report["position"] is None
+    assert report["ballot"] is None
+    assert report["checks"]["receipt_found"] is False
+    assert report["checks"]["ballot_counted"] is False
+    # The election itself is fine: only the receipt checks fail.
+    assert report["checks"]["election_id_matches"] is True
+    assert report["checks"]["election_finalized"] is True
+
+
+def test_verify_receipt_wrong_election_fails():
+    results, ballots, voters, _ = _receipt_fixture()
+    ballots_2 = [
+        {"nullifier": "0x" + compute_nullifier(int(voters[i]["nullifier_secret"], 16), 2).hex(), "choice": c}
+        for i, c in [(0, 0), (1, 1), (2, 0)]
+    ]
+    other = "0x" + receipt_for_ballot(ballots_2[1], 2).hex()
+    report = verify_receipt(results, ballots, voters, other, 1)
+    assert report["valid"] is False
+    assert report["found"] is False
+    # The same receipt against election 2 (with its own ballots) is found.
+    results_2 = dict(results, election_id=2)
+    assert verify_receipt(results_2, ballots_2, voters, other, 2)["valid"] is True
+
+
+def test_verify_receipt_duplicate_nullifier_found_but_not_counted():
+    results, ballots, voters, receipt = _receipt_fixture()
+    doubled = ballots + [dict(ballots[1])]
+    report = verify_receipt(results, doubled, voters, receipt, 1)
+    assert report["found"] is True
+    assert report["counted"] is False
+    assert report["valid"] is False
+    assert report["checks"]["receipt_found"] is True
+    assert report["checks"]["ballot_counted"] is False
+
+
+def test_verify_receipt_invalid_choice_found_but_not_counted():
+    results, ballots, voters, _ = _receipt_fixture()
+    bad = dict(ballots[1], choice=99)
+    receipt = "0x" + receipt_for_ballot(bad, 1).hex()
+    report = verify_receipt(results, ballots + [bad], voters, receipt, 1)
+    assert report["found"] is True
+    assert report["counted"] is False
+    assert report["valid"] is False
+    assert report["checks"]["ballot_counted"] is False
+
+
+def test_verify_receipt_unfinalized_and_cancelled_fail():
+    results, ballots, voters, receipt = _receipt_fixture()
+    live = dict(results, finalized=False)
+    assert verify_receipt(live, ballots, voters, receipt, 1)["checks"]["election_finalized"] is False
+    cancelled = dict(results, cancelled=True)
+    assert verify_receipt(cancelled, ballots, voters, receipt, 1)["checks"]["election_finalized"] is False
+
+
+def test_verify_receipt_phantom_nullifier_fails_registered_check():
+    results, ballots, voters, _ = _receipt_fixture()
+    phantom = {
+        "nullifier": "0x" + compute_nullifier(0xDEAD, 1).hex(),
+        "choice": 0,
+    }
+    receipt = "0x" + receipt_for_ballot(phantom, 1).hex()
+    report = verify_receipt(results, ballots + [phantom], voters, receipt, 1)
+    assert report["found"] is True
+    assert report["counted"] is True
+    assert report["checks"]["nullifier_from_registered_voter"] is False
+    assert report["valid"] is False
+
+
+def test_verify_receipt_archive_mode_skips_registered_check():
+    results, ballots, _, receipt = _receipt_fixture()
+    report = verify_receipt(results, ballots, None, receipt, 1)
+    assert report["valid"] is True
+    assert "nullifier_from_registered_voter" not in report["checks"]
+    assert report["note"] is not None
+    assert "registered-voter check" in report["note"]
+
+
+def test_verify_receipt_rejects_bad_receipts():
+    results, ballots, voters, _ = _receipt_fixture()
+    with pytest.raises(ValueError, match="0x-prefixed"):
+        verify_receipt(results, ballots, voters, "not-hex", 1)
+    with pytest.raises(ValueError, match="32 bytes"):
+        verify_receipt(results, ballots, voters, "0x1234", 1)
+    with pytest.raises(ValueError, match="32 bytes"):
+        verify_receipt(results, ballots, voters, b"\x00" * 31, 1)
+    with pytest.raises(ValueError, match="0x-prefixed"):
+        verify_receipt(results, ballots, voters, 1234, 1)
+
+
+def test_verify_receipt_election_id_mismatch_fails():
+    results, ballots, voters, receipt = _receipt_fixture()
+    report = verify_receipt(results, ballots, voters, receipt, 2)
+    assert report["checks"]["election_id_matches"] is False
+    assert report["checks"]["receipt_found"] is False
+    assert report["valid"] is False
