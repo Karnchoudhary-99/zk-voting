@@ -3126,6 +3126,8 @@ def main(argv: list[str] | None = None) -> int:
     export_csv_p.add_argument("--results", default=None, help="export JSON from script/ExportResults.s.sol")
     export_csv_p.add_argument("--ballots", default=None, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
     export_csv_p.add_argument("--voters", default=None, help="voter-set JSON file")
+    export_csv_p.add_argument("--archive", default=None,
+                              help="archive JSON written by the archive command (alternative to --results/--ballots/--voters)")
     export_csv_p.add_argument("--election-id", type=int, default=None,
                               help="election id (required without --archive)")
     export_csv_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
@@ -3610,18 +3612,31 @@ def main(argv: list[str] | None = None) -> int:
                 print(report)
             return 0 if verification["valid"] and archive_valid else 1
         elif args.command == "export-csv":
-            if args.results is None or args.ballots is None or args.voters is None:
-                raise ValueError("export-csv needs --results, --ballots and --voters, or --archive")
-            if args.election_id is None:
-                raise ValueError("export-csv needs --election-id without --archive")
-            with open(args.results, encoding="utf-8") as handle:
-                results = json.load(handle)
-            with open(args.ballots, encoding="utf-8") as handle:
-                ballot_list = json.load(handle)["ballots"]
-            voters = load_voter_set(args.voters)
-            verification = audit_results(results, ballot_list, voters, args.election_id, mode=args.mode)
+            if args.archive is not None:
+                if args.results is not None or args.ballots is not None or args.voters is not None:
+                    raise ValueError("export-csv takes either --archive or --results/--ballots/--voters, not both")
+                with open(args.archive, encoding="utf-8") as handle:
+                    archive = json.load(handle)
+                verification = verify_archive(archive, election_id=args.election_id)
+                results = archive["election"]
+                ballot_list = archive["ballots"]
+                election_id = verification["election_id"]
+                mode = verification["mode"]
+            else:
+                if args.results is None or args.ballots is None or args.voters is None:
+                    raise ValueError("export-csv needs --results, --ballots and --voters, or --archive")
+                if args.election_id is None:
+                    raise ValueError("export-csv needs --election-id without --archive")
+                with open(args.results, encoding="utf-8") as handle:
+                    results = json.load(handle)
+                with open(args.ballots, encoding="utf-8") as handle:
+                    ballot_list = json.load(handle)["ballots"]
+                voters = load_voter_set(args.voters)
+                election_id = args.election_id
+                mode = args.mode
+                verification = audit_results(results, ballot_list, voters, election_id, mode=mode)
             _write_csv_export(
-                results, ballot_list, args.election_id, args.mode, verification, args.out_dir
+                results, ballot_list, election_id, mode, verification, args.out_dir
             )
             return 0 if verification["valid"] else 1
         elif args.command == "ballot-chain":
