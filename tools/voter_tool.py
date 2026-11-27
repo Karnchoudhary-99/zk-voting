@@ -1473,12 +1473,11 @@ def build_report(results, ballots, voters, election_id, mode="single", seats=1, 
     )
     if stats["quorum"]:
         lines.append(
-            "- Quorum: %d (%s — %d of %d)"
+            "- Quorum: %d (%s — %d ballots cast)"
             % (
                 stats["quorum"],
                 "met" if stats["quorum_met"] else "not met",
                 stats["ballots_cast"],
-                stats["quorum"],
             )
         )
     else:
