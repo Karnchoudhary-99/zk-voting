@@ -1522,6 +1522,256 @@ def build_report(results, ballots, voters, election_id, mode="single", seats=1, 
     return "\n".join(lines)
 
 
+def summarize_election(results, ballots, voters, election_id, mode="single", seats=1, verification=None):
+    """One normalized summary of an election, for comparison and reporting.
+
+    ``results``, ``ballots`` and ``voters`` are the same triple
+    ``build_report`` reads, and the same rules apply: nothing here trusts
+    the export's tallies — the stats and the top-k ranking are recomputed
+    from the ballots with ``compute_stats`` / ``top_winners``.
+    ``verification`` is the audit verdict when the caller already has one
+    (archive path: pass ``verify_archive``'s result, with ``voters`` as an
+    empty list); otherwise it is computed here with ``audit_results``
+    (which needs the voter set).
+
+    Returned fields: ``election_id`` / ``title`` / ``mode`` / ``status``
+    (Finalized, Cancelled or Not finalized) / ``choices`` / ``tallies`` /
+    ``leader`` / ``leader_name`` / ``leader_votes`` / ``margin`` /
+    ``ballots_cast`` / ``registered_voters`` / ``turnout_pct`` / ``quorum`` /
+    ``quorum_met`` / ``winners`` (the top-k ranking in rank order) /
+    ``winner_text`` (the headline name — the top-k list when seats > 1,
+    "— (cancelled)" for a cancelled election, "(live leader)" when not
+    finalized) / ``verification_valid`` / ``verification_passed`` /
+    ``verification_total`` / ``verification_note`` / ``unit`` (the tally
+    unit: votes, approvals, Borda points or weight).
+    """
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    choices = results.get("choices") or []
+    if not choices:
+        raise ValueError("results need at least one choice")
+    if seats < 1 or seats > len(choices):
+        raise ValueError(f"seats must be between 1 and {len(choices)}, got {seats}")
+    if verification is None:
+        if not voters:
+            raise ValueError(
+                "summarize_election needs a voter set, or a verification result "
+                "(archive path: pass verify_archive's result)"
+            )
+        verification = audit_results(results, ballots, voters, election_id, mode=mode)
+    stats = compute_stats(results, ballots, voters, election_id, mode=mode)
+    ranked = top_winners(results, ballots, voters, election_id, seats, mode=mode)
+    checks = verification["checks"]
+    leader_name = _report_escape(stats["shares"][stats["leader"]]["name"])
+    if results.get("cancelled"):
+        status = "Cancelled"
+        winner_text = "— (cancelled)"
+    elif seats > 1:
+        status = "Finalized" if results.get("finalized") else "Not finalized"
+        winner_text = ", ".join(
+            "%d. %s" % (rank, _report_escape(winner["name"]))
+            for rank, winner in enumerate(ranked["winners"], start=1)
+        )
+    elif results.get("finalized"):
+        status = "Finalized"
+        winner_text = leader_name
+    else:
+        status = "Not finalized"
+        winner_text = "%s (live leader)" % leader_name
+    return {
+        "election_id": election_id,
+        "title": results.get("title") or "Election %d" % election_id,
+        "mode": mode,
+        "status": status,
+        "choices": list(choices),
+        "tallies": list(stats["tallies"]),
+        "leader": stats["leader"],
+        "leader_name": stats["shares"][stats["leader"]]["name"],
+        "leader_votes": stats["leader_votes"],
+        "margin": stats["margin"],
+        "ballots_cast": stats["ballots_cast"],
+        "registered_voters": stats["registered_voters"],
+        "turnout_pct": stats["turnout_pct"],
+        "quorum": stats["quorum"],
+        "quorum_met": stats["quorum_met"],
+        "winners": [
+            {"choice": winner["choice"], "name": winner["name"], "votes": winner["votes"]}
+            for winner in ranked["winners"]
+        ],
+        "winner_text": winner_text,
+        "verification_valid": bool(verification["valid"]),
+        "verification_passed": sum(1 for value in checks.values() if value),
+        "verification_total": len(checks),
+        "verification_note": verification.get("note"),
+        "unit": _REPORT_UNITS.get(mode, "Votes"),
+    }
+
+
+def _compare_quorum_text(summary):
+    if summary["quorum"]:
+        return "%d (%s)" % (summary["quorum"], "met" if summary["quorum_met"] else "not met")
+    return "none set"
+
+
+def compare_elections(a, b):
+    """Compare two ``summarize_election`` dicts, side by side.
+
+    Returns the row table (each row: ``field``, the two values and whether
+    they match), the headline flags and the verdict:
+
+    * ``same_choices`` — the two elections ran over the same choice list;
+    * ``same_winner`` — neither election is cancelled and the winner
+      (or top-k ranking) names match;
+    * ``both_verified`` — both sides' verification passed;
+    * ``differences`` — the field names that do not match;
+    * ``verdict`` — "FAIL" when either side failed verification,
+      "MATCH" when both verified and the winner matches, "DIFFER"
+      otherwise. A difference in winner, turnout or mode is a finding,
+      not an error — only a failed verification makes the verdict FAIL.
+    """
+    rows = []
+
+    def row(field, a_value, b_value):
+        rows.append({"field": field, "a": a_value, "b": b_value, "same": a_value == b_value})
+
+    row("Title", a["title"], b["title"])
+    row("Mode", a["mode"], b["mode"])
+    row("Status", a["status"], b["status"])
+    row("Choices", ", ".join(a["choices"]), ", ".join(b["choices"]))
+    row("Ballots cast", a["ballots_cast"], b["ballots_cast"])
+    row("Registered voters", a["registered_voters"], b["registered_voters"])
+    row("Turnout", "%.2f%%" % a["turnout_pct"], "%.2f%%" % b["turnout_pct"])
+    row("Quorum", _compare_quorum_text(a), _compare_quorum_text(b))
+    row("Winner", a["winner_text"], b["winner_text"])
+    row("Winner votes", a["leader_votes"], b["leader_votes"])
+    row("Margin", a["margin"], b["margin"])
+    row(
+        "Verification",
+        "PASS %d/%d" % (a["verification_passed"], a["verification_total"]),
+        "PASS %d/%d" % (b["verification_passed"], b["verification_total"]),
+    )
+    same_choices = a["choices"] == b["choices"]
+    same_winner = (
+        a["status"] != "Cancelled"
+        and b["status"] != "Cancelled"
+        and [w["name"] for w in a["winners"]] == [w["name"] for w in b["winners"]]
+    )
+    both_verified = a["verification_valid"] and b["verification_valid"]
+    if not both_verified:
+        verdict = "FAIL"
+    elif same_winner:
+        verdict = "MATCH"
+    else:
+        verdict = "DIFFER"
+    return {
+        "rows": rows,
+        "same_choices": same_choices,
+        "same_winner": same_winner,
+        "both_verified": both_verified,
+        "differences": [row_["field"] for row_ in rows if not row_["same"]],
+        "verdict": verdict,
+    }
+
+
+def build_compare(a, b):
+    """Render a Markdown comparison of two ``summarize_election`` dicts.
+
+    The headline table compares title, mode, status, choices, ballots,
+    turnout, quorum, winner, margin and verification; the choice table
+    underneath compares the recomputed tallies choice by choice (with the
+    B−A delta when both elections share the mode and the choice list).
+    Everything is recomputed from the ballots by ``summarize_election``,
+    never copied from the exports — so a tampered export shows the
+    ballots' figures and a FAIL verdict.
+    """
+    comparison = compare_elections(a, b)
+    lines = [
+        "# Election comparison: %s vs %s" % (_report_escape(a["title"]), _report_escape(b["title"])),
+        "",
+        "Election %d · mode %s · %s — vs — Election %d · mode %s · %s"
+        % (a["election_id"], a["mode"], a["status"], b["election_id"], b["mode"], b["status"]),
+        "",
+        "## Headline",
+        "",
+        "| Field | Election %d | Election %d | Same? |" % (a["election_id"], b["election_id"]),
+        "| --- | --- | --- | ---: |",
+    ]
+    for row in comparison["rows"]:
+        lines.append(
+            "| %s | %s | %s | %s |"
+            % (
+                row["field"],
+                _report_escape(row["a"]),
+                _report_escape(row["b"]),
+                "yes" if row["same"] else "no",
+            )
+        )
+    lines.append("")
+    lines.append("## Choice tallies")
+    lines.append("")
+    if comparison["same_choices"]:
+        if a["mode"] == b["mode"]:
+            lines.append(
+                "| Choice | Election %d (%s) | Election %d (%s) | Δ |"
+                % (a["election_id"], a["unit"].lower(), b["election_id"], b["unit"].lower())
+            )
+            lines.append("| --- | ---: | ---: | ---: |")
+            for name, votes_a, votes_b in zip(a["choices"], a["tallies"], b["tallies"]):
+                lines.append(
+                    "| %s | %d | %d | %+d |"
+                    % (_report_escape(name), votes_a, votes_b, votes_b - votes_a)
+                )
+        else:
+            lines.append(
+                "The two elections ran in different modes (%s vs %s), so the "
+                "tallies count different units (%s vs %s) and no delta is shown."
+                % (a["mode"], b["mode"], a["unit"].lower(), b["unit"].lower())
+            )
+            lines.append("")
+            lines.append(
+                "| Choice | Election %d (%s) | Election %d (%s) |"
+                % (a["election_id"], a["unit"].lower(), b["election_id"], b["unit"].lower())
+            )
+            lines.append("| --- | ---: | ---: |")
+            for name, votes_a, votes_b in zip(a["choices"], a["tallies"], b["tallies"]):
+                lines.append(
+                    "| %s | %d | %d |" % (_report_escape(name), votes_a, votes_b)
+                )
+    else:
+        lines.append(
+            "The two elections ran over different choice lists, so no "
+            "per-choice table is shown."
+        )
+    lines.append("")
+    lines.append("## Verdict")
+    lines.append("")
+    lines.append(
+        "- Both elections verified: %s" % ("yes" if comparison["both_verified"] else "no")
+    )
+    lines.append("- Same winner: %s" % ("yes" if comparison["same_winner"] else "no"))
+    if comparison["differences"]:
+        lines.append("- Differences: %s" % ", ".join(comparison["differences"]))
+    else:
+        lines.append("- Differences: none")
+    lines.append("")
+    lines.append("**Verdict: %s.**" % comparison["verdict"])
+    notes = [summary["verification_note"] for summary in (a, b) if summary.get("verification_note")]
+    for note in notes:
+        lines.append("")
+        lines.append(note)
+    lines.append("")
+    lines.append("---")
+    lines.append("")
+    lines.append(
+        "_Generated by `tools/voter_tool.py compare`. Re-verify either side "
+        "with `audit-results` (needs the voter set) or `verify-archive` "
+        "(archive only)._"
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def simulate_election(
     voter_count: int,
     choice_count: int,
@@ -1925,6 +2175,39 @@ def main(argv: list[str] | None = None) -> int:
                           help="voting mode (default single; the export's mode field wins when present)")
     report_p.add_argument("--out", default=None, help="where to write the report (default: print to stdout)")
 
+    compare_p = sub.add_parser(
+        "compare",
+        help="compare two elections side by side as Markdown (exit 1 when either side fails verification)",
+    )
+    for _suffix in ("a", "b"):
+        compare_p.add_argument(
+            "--results-" + _suffix, default=None,
+            help="export JSON from script/ExportResults.s.sol (side %s)" % _suffix.upper(),
+        )
+        compare_p.add_argument(
+            "--ballots-" + _suffix, default=None,
+            help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]} (side %s)" % _suffix.upper(),
+        )
+        compare_p.add_argument(
+            "--voters-" + _suffix, default=None,
+            help="voter-set JSON file (side %s)" % _suffix.upper(),
+        )
+        compare_p.add_argument(
+            "--archive-" + _suffix, default=None,
+            help="archive JSON written by the archive command (side %s, alternative to --results/--ballots/--voters)" % _suffix.upper(),
+        )
+        compare_p.add_argument(
+            "--election-id-" + _suffix, type=int, default=None,
+            help="election id (side %s; default: the one in the archive; required without --archive)" % _suffix.upper(),
+        )
+        compare_p.add_argument(
+            "--mode-" + _suffix, choices=["single", "approval", "ranked", "weighted"], default="single",
+            help="voting mode (side %s; default single; the export's mode field wins when present)" % _suffix.upper(),
+        )
+    compare_p.add_argument("--seats", type=int, default=1,
+                           help="number of top choices to rank on each side (1 = the winner)")
+    compare_p.add_argument("--out", default=None, help="where to write the comparison (default: print to stdout)")
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -2139,6 +2422,76 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(report)
             return 0 if valid else 1
+        elif args.command == "compare":
+            sides = []
+            for tag in ("a", "b"):
+                results_path = getattr(args, "results_" + tag)
+                ballots_path = getattr(args, "ballots_" + tag)
+                voters_path = getattr(args, "voters_" + tag)
+                archive_path = getattr(args, "archive_" + tag)
+                election_id = getattr(args, "election_id_" + tag)
+                mode = getattr(args, "mode_" + tag)
+                if archive_path is not None:
+                    if results_path is not None or ballots_path is not None or voters_path is not None:
+                        raise ValueError(
+                            "compare takes either --archive-%s or --results-%s/--ballots-%s/--voters-%s, not both"
+                            % (tag, tag, tag, tag)
+                        )
+                    with open(archive_path, encoding="utf-8") as handle:
+                        archive = json.load(handle)
+                    result = verify_archive(archive, election_id=election_id)
+                    # The archive carries commitments, not nullifier secrets,
+                    # so the phantom-vote check cannot run from it: say so in
+                    # the comparison instead of silently dropping the check.
+                    verification = {
+                        "checks": result["checks"],
+                        "valid": result["valid"],
+                        "note": (
+                            "Note: election %d was compared from an archive, so the "
+                            "phantom-vote check (every ballot from a registered "
+                            "voter) could not run — archives carry commitments, "
+                            "not nullifier secrets. Run `audit-results` with the "
+                            "voter set for the full check." % result["election_id"]
+                        ),
+                    }
+                    sides.append(summarize_election(
+                        archive["election"], archive["ballots"], [], result["election_id"],
+                        mode=result["mode"], seats=args.seats, verification=verification,
+                    ))
+                else:
+                    if results_path is None or ballots_path is None or voters_path is None:
+                        raise ValueError(
+                            "compare needs --results-%s, --ballots-%s and --voters-%s, or --archive-%s"
+                            % (tag, tag, tag, tag)
+                        )
+                    if election_id is None:
+                        raise ValueError(
+                            "compare needs --election-id-%s without --archive-%s" % (tag, tag)
+                        )
+                    with open(results_path, encoding="utf-8") as handle:
+                        results = json.load(handle)
+                    with open(ballots_path, encoding="utf-8") as handle:
+                        ballot_list = json.load(handle)["ballots"]
+                    voters = load_voter_set(voters_path)
+                    sides.append(summarize_election(
+                        results, ballot_list, voters, election_id, mode=mode, seats=args.seats,
+                    ))
+            comparison = compare_elections(sides[0], sides[1])
+            markdown = build_compare(sides[0], sides[1])
+            if args.out is not None:
+                with open(args.out, "w", encoding="utf-8") as handle:
+                    handle.write(markdown)
+                print(json.dumps({
+                    "compare": args.out,
+                    "a": sides[0]["election_id"],
+                    "b": sides[1]["election_id"],
+                    "valid": comparison["both_verified"],
+                    "same_winner": comparison["same_winner"],
+                    "verdict": comparison["verdict"],
+                }, indent=2))
+            else:
+                print(markdown)
+            return 0 if comparison["both_verified"] else 1
         elif args.command == "ballot-chain":
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]
