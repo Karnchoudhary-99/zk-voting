@@ -3167,6 +3167,150 @@ def test_cli_verify_receipt_rejects_mixed_or_missing_inputs(tmp_path):
     assert run.returncode == 2
 
 
+def test_cli_verify_receipts_full_path_and_out_file(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_path, ballots_path, voters_path, _ = _write_receipt_triple(tmp_path)
+    _, _, _, receipts = _receipts_fixture()
+    run = _run_cli(
+        "verify-receipts", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+        "--receipt", receipts[0], "--receipt", receipts[1], "--receipt", receipts[2],
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("# Batch ballot receipt verification: Best Mars Rover\n")
+    assert "**Verdict: ALL COUNTED — 3 of 3 receipts.**" in run.stdout
+    out_file = tmp_path / "receipts.md"
+    run = _run_cli(
+        "verify-receipts", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+        "--receipt", receipts[0], "--receipt", receipts[2],
+        "--out", str(out_file), cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["election_id"] == 1
+    assert summary["total"] == 2
+    assert summary["counted"] == 2
+    assert summary["found_not_counted"] == 0
+    assert summary["not_found"] == 0
+    assert summary["duplicates"] == []
+    assert summary["valid"] is True
+    assert out_file.read_text(encoding="utf-8").startswith("# Batch ballot receipt verification")
+
+
+def test_cli_verify_receipts_receipts_file(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_path, ballots_path, voters_path, _ = _write_receipt_triple(tmp_path)
+    _, _, _, receipts = _receipts_fixture()
+    receipts_file = tmp_path / "receipts.json"
+    receipts_file.write_text(json.dumps({"receipts": receipts}), encoding="utf-8")
+    run = _run_cli(
+        "verify-receipts", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+        "--receipts", str(receipts_file), cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "**Verdict: ALL COUNTED — 3 of 3 receipts.**" in run.stdout
+    # A bare JSON list works the same as the {"receipts": [...]} object.
+    receipts_file.write_text(json.dumps(receipts), encoding="utf-8")
+    run = _run_cli(
+        "verify-receipts", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+        "--receipts", str(receipts_file), cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "**Verdict: ALL COUNTED — 3 of 3 receipts.**" in run.stdout
+
+
+def test_cli_verify_receipts_mixed_exits_1(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_path, ballots_path, voters_path, _ = _write_receipt_triple(tmp_path)
+    _, _, _, receipts = _receipts_fixture()
+    run = _run_cli(
+        "verify-receipts", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+        "--receipt", receipts[0], "--receipt", "0x" + "00" * 32, cwd=repo,
+    )
+    assert run.returncode == 1
+    assert "**Verdict: SOME FAILED — 1 counted, 0 found but not counted, 1 not found, 0 duplicate.**" in run.stdout
+
+
+def test_cli_verify_receipts_duplicate_exits_1(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_path, ballots_path, voters_path, _ = _write_receipt_triple(tmp_path)
+    _, _, _, receipts = _receipts_fixture()
+    run = _run_cli(
+        "verify-receipts", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+        "--receipt", receipts[1], "--receipt", receipts[1], cwd=repo,
+    )
+    assert run.returncode == 1
+    assert "## Duplicates" in run.stdout
+    assert "- `%s`" % receipts[1] in run.stdout
+
+
+def test_cli_verify_receipts_archive_path(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    _, _, _, receipts = _receipts_fixture()
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(_archive_fixture()), encoding="utf-8")
+    run = _run_cli(
+        "verify-receipts", "--archive", str(archive_file),
+        "--receipt", receipts[0], "--receipt", receipts[2], cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "**Verdict: ALL COUNTED — 2 of 2 receipts.**" in run.stdout
+    assert "no voter set was given" in run.stdout
+
+
+def test_cli_verify_receipts_tampered_archive_exits_1(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    _, _, _, receipts = _receipts_fixture()
+    archive = _archive_fixture()
+    archive["election"]["tallies"] = [1, 2]
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(archive), encoding="utf-8")
+    run = _run_cli(
+        "verify-receipts", "--archive", str(archive_file),
+        "--receipt", receipts[0], cwd=repo,
+    )
+    assert run.returncode == 1
+    assert "failed verification" in run.stdout
+    assert "attestation_matches" in run.stdout
+
+
+def test_cli_verify_receipts_rejects_mixed_or_missing_inputs(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_path, ballots_path, voters_path, _ = _write_receipt_triple(tmp_path)
+    _, _, _, receipts = _receipts_fixture()
+    receipts_file = tmp_path / "receipts.json"
+    receipts_file.write_text(json.dumps({"receipts": receipts}), encoding="utf-8")
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(_archive_fixture()), encoding="utf-8")
+    base = [
+        "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--election-id", "1",
+    ]
+    run = _run_cli("verify-receipts", *base, cwd=repo)
+    assert run.returncode == 2
+    run = _run_cli(
+        "verify-receipts", *base, "--receipt", receipts[0],
+        "--receipts", str(receipts_file), cwd=repo,
+    )
+    assert run.returncode == 2
+    run = _run_cli(
+        "verify-receipts", *base, "--archive", str(archive_file),
+        "--receipt", receipts[0], cwd=repo,
+    )
+    assert run.returncode == 2
+    run = _run_cli(
+        "verify-receipts", "--results", str(results_path), "--ballots", str(ballots_path),
+        "--voters", str(voters_path), "--receipt", receipts[0], cwd=repo,
+    )
+    assert run.returncode == 2
+
+
 def test_receipt_fixture_matches_rebuilt_report():
     fixture = Path(__file__).resolve().parent / "fixtures" / "election-receipt.example.md"
     results, ballots, voters, receipt = _receipt_fixture()
