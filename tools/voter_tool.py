@@ -2603,8 +2603,8 @@ def build_results_csv(results, ballots, election_id, mode="single"):
     return rows.getvalue()
 
 
-def _write_csv_export(results, ballots, election_id, mode, verification, out_dir):
-    """Write ``ballots.csv`` + ``results.csv`` into ``out_dir``; print the summary JSON.
+def _write_csv_export(results, ballots, election_id, mode, verification, out_dir, note=None):
+    """Write ``ballots.csv`` + ``results.csv`` + ``summary.json`` into ``out_dir``; print the summary.
 
     ``verification`` is the ``audit_results`` (export triple) or
     ``verify_archive`` (archive) verdict for this election. The files
@@ -2616,6 +2616,12 @@ def _write_csv_export(results, ballots, election_id, mode, verification, out_dir
     exported_mode = results.get("mode")
     if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
         mode = MODE_NAMES.get(exported_mode, mode)
+    if results.get("cancelled"):
+        status = "Cancelled"
+    elif results.get("finalized"):
+        status = "Finalized"
+    else:
+        status = "Not finalized"
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "ballots.csv"), "w", encoding="utf-8", newline="") as handle:
         handle.write(build_ballot_csv(results, ballots, election_id, mode=mode))
@@ -2626,14 +2632,20 @@ def _write_csv_export(results, ballots, election_id, mode, verification, out_dir
         "election_id": election_id,
         "title": results.get("title", ""),
         "mode": mode,
+        "status": status,
         "ballots": len(ballots),
         "choices": len(results["choices"]),
         "valid": verification["valid"],
         "failed_checks": [
             name for name, passed in verification["checks"].items() if not passed
         ],
-        "files": ["ballots.csv", "results.csv"],
+        "files": ["ballots.csv", "results.csv", "summary.json"],
     }
+    if note is not None:
+        summary["note"] = note
+    with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2)
+        handle.write("\n")
     print(json.dumps(summary, indent=2))
     return summary
 
@@ -3622,7 +3634,15 @@ def main(argv: list[str] | None = None) -> int:
                 ballot_list = archive["ballots"]
                 election_id = verification["election_id"]
                 mode = verification["mode"]
+                archive_note = (
+                    "Note: this export was built from an archive, so the "
+                    "phantom-vote check (every ballot from a registered "
+                    "voter) could not run — archives carry commitments, "
+                    "not nullifier secrets. Run `audit-results` with the "
+                    "voter set for the full check."
+                )
             else:
+                archive_note = None
                 if args.results is None or args.ballots is None or args.voters is None:
                     raise ValueError("export-csv needs --results, --ballots and --voters, or --archive")
                 if args.election_id is None:
@@ -3636,7 +3656,8 @@ def main(argv: list[str] | None = None) -> int:
                 mode = args.mode
                 verification = audit_results(results, ballot_list, voters, election_id, mode=mode)
             _write_csv_export(
-                results, ballot_list, election_id, mode, verification, args.out_dir
+                results, ballot_list, election_id, mode, verification, args.out_dir,
+                note=archive_note,
             )
             return 0 if verification["valid"] else 1
         elif args.command == "ballot-chain":

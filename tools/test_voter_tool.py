@@ -3306,7 +3306,10 @@ def test_cli_export_csv_full_path(tmp_path):
     assert summary["choices"] == 2
     assert summary["valid"] is True
     assert summary["failed_checks"] == []
-    assert summary["files"] == ["ballots.csv", "results.csv"]
+    assert summary["files"] == ["ballots.csv", "results.csv", "summary.json"]
+    assert summary["status"] == "Finalized"
+    on_disk = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    assert on_disk == summary
     ballots_csv = (out_dir / "ballots.csv").read_text(encoding="utf-8")
     assert ballots_csv.startswith("index,nullifier,choice,choice_label,weight,vote_data,receipt\n")
     assert ballots_csv.count("\n") == 4
@@ -3327,8 +3330,11 @@ def test_cli_export_csv_archive_path(tmp_path):
     assert run.returncode == 0, run.stderr
     summary = json.loads(run.stdout)
     assert summary["valid"] is True
+    assert summary["files"] == ["ballots.csv", "results.csv", "summary.json"]
+    assert "phantom-vote check" in summary["note"]
     assert (out_dir / "ballots.csv").exists()
     assert (out_dir / "results.csv").exists()
+    assert (out_dir / "summary.json").exists()
 
 
 def test_cli_export_csv_tampered_archive_exits_1_writes_files(tmp_path):
