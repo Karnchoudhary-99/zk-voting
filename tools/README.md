@@ -171,6 +171,33 @@ python3 tools/voter_tool.py verify-receipt --archive election-1-archive.json \
 # -> # Ballot receipt verification: ... A committed example lives in
 #    tools/fixtures/election-receipt.example.md.
 
+# 6i. Export an election as CSV for auditors: ballots.csv (one row
+#    per ballot — index, nullifier, choice, choice label, weight,
+#    vote data, receipt) and results.csv (one row per choice with
+#    the recomputed tallies and shares, plus a TOTAL row), with a
+#    summary.json alongside (election, mode, status, ballot and
+#    choice counts, the verification verdict and the failing checks,
+#    the file list). The tallies are recomputed from the ballots,
+#    never copied from the export, so a tampered export still shows
+#    the ballots' figures; the files are written even when
+#    verification fails, and the command exits 1 — a failed export
+#    is never mistaken for a clean one. From an archive instead,
+#    --archive reads the self-contained file and the summary says
+#    plainly that the phantom-vote check could not run from it. A
+#    ballot whose vote data cannot be derived (a ranking that is not
+#    a permutation, a weighted ballot without a weight) is still
+#    exported with its vote-data and receipt cells left blank.
+#    Committed examples live in
+#    tools/fixtures/election-1-ballots.example.csv and
+#    tools/fixtures/election-1-results.example.csv.
+python3 tools/voter_tool.py export-csv \
+  --results exports/election-1-results.json \
+  --ballots exports/election-1-ballots.json --voters voters.json \
+  --election-id 1 --out-dir election-1-csv
+python3 tools/voter_tool.py export-csv --archive election-1-archive.json \
+  --out-dir election-1-csv
+# -> {"out_dir": "election-1-csv", "election_id": 1, ... "valid": true}
+
 # 7. Dry-run a whole election off-chain first (no chain needed):
 #    10 voters, 3 choices, 80% turnout, reproducible with --seed 7.
 #    Writes the voter set and the ballots, prints the tally and the
@@ -242,6 +269,7 @@ python3 tools/voter_tool.py audit --ballots sim-ballots.json --choices 3 --mode 
 | `irv --ballots FILE --choices N` | Instant-runoff winner for a ranked election, recomputed from its ballots (ranking lists, or the packed uint256 `BallotCast` carries); prints the winner, the rounds run, and the per-round first-preference counts. The Borda winner stays the finalized result — IRV is the second opinion. |
 | `check-receipt --receipt R --ballots FILE --election-id N [--mode MODE]` | Check whether receipt `R` appears in the published ballot list; prints `counted` or `NOT FOUND`, exits 1 when absent. Pass `--mode ranked` for a ranked ballot list (receipts there use the packed ranking) or `--mode weighted` for a weighted one (receipts there use the bound (choice, weight) value). |
 | `verify-receipt --results FILE --ballots FILE --voters FILE --election-id N --receipt R [--mode MODE] [--out FILE]` | Verify one ballot receipt in full as Markdown: found in the published list, actually counted, election finalized, nullifier from a registered voter — with the ballot's position and choice, and what the receipt proves and does not. The verdict is COUNTED, FOUND BUT NOT COUNTED, or NOT FOUND; exits 1 when any check fails. `--receipt-file FILE` reads `{"receipt": "0x..."}` instead of `--receipt`; `--archive FILE` verifies from a self-contained archive instead of the export triple (the registered-voter check is skipped with a note, and a failed archive verification is warned about and fails the exit code). |
+| `export-csv --results FILE --ballots FILE --voters FILE --election-id N [--mode MODE] --out-dir DIR` | Export an election as CSV for auditors: `ballots.csv` (one row per ballot — index, nullifier, choice, choice label, weight, vote data, receipt) and `results.csv` (one row per choice with the recomputed tallies and shares, plus a TOTAL row), with a `summary.json` alongside (election, mode, status, counts, the verification verdict and failing checks). The tallies are recomputed from the ballots, never copied from the export; the files are written even when verification fails, and the command exits 1. `--archive FILE` exports from a self-contained archive instead of the export triple (the summary says the phantom-vote check could not run). |
 | `simulate-election --voters N --choices C [--seed S] [--election-id E] [--turnout F] [--quorum Q] [--mode MODE] --voters-out FILE --ballots-out FILE` | Dry-run a whole election: generates the voter set, builds the root, casts shuffled ballots at `turnout` (default 1.0), writes both files, prints the tally, the ballot-chain head and the audit verdict (10 checks when `--quorum` is set); exits 1 if the audit fails. In approval mode (`--mode approval`) each ballot approves a random non-empty subset of the choices, carried as a bitmask. In ranked mode (`--mode ranked`) each ballot ranks every choice in a random order, carried as a ranking list, and the summary also prints the instant-runoff winner next to the Borda one. In weighted mode (`--mode weighted`) each voter gets a seeded weight 1-5, the root is built over the weighted leaves, and each ballot carries its voter's weight. |
 
 ## Voter-set file format

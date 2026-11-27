@@ -54,6 +54,8 @@ Usage (from the repo root)::
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import os
 import random
@@ -97,6 +99,8 @@ __all__ = [
     "build_report",
     "verify_receipt",
     "build_receipt_report",
+    "build_ballot_csv",
+    "build_results_csv",
     "digest_elections",
     "build_digest",
 ]
@@ -2508,6 +2512,144 @@ def build_receipt_report(results, ballots, voters, receipt, election_id, mode="s
     return "\n".join(lines)
 
 
+def _csv_choice(ballot: dict, mode: str) -> str:
+    """One ballot's choice as a CSV cell.
+
+    Single, approval and weighted ballots carry an integer; a ranked
+    ballot carries the ranking list, written most-preferred first
+    with ``>`` between choices (``"0>2>1"``).
+    """
+    choice = ballot["choice"]
+    if mode == "ranked" and isinstance(choice, list):
+        return ">".join(str(c) for c in choice)
+    return str(choice)
+
+
+def build_ballot_csv(results, ballots, election_id, mode="single"):
+    """Render the published ballots as CSV, one row per ballot.
+
+    Columns: ``index`` (1-based, in published order), ``nullifier``,
+    ``choice`` (the raw choice — a bitmask in approval mode, the
+    ``>``-joined ranking in ranked mode), ``choice_label`` (the
+    human-readable label, see ``_timeline_choice_label``), ``weight``
+    (weighted mode only, blank otherwise), ``vote_data`` (the value
+    the proof binds and the ballot chain steps — see
+    ``ballot_vote_data``), and ``receipt`` (see ``receipt_for_ballot``).
+
+    A ballot whose vote data cannot be derived — a non-integer
+    choice, a ranking that is not a permutation, a weighted ballot
+    without a weight — is still exported (the CSV is a dump of what
+    was published, and it must never fail on published data), with
+    its ``vote_data`` and ``receipt`` cells left blank. An
+    out-of-range integer choice still derives both (the receipt binds
+    the vote data as published); it is the audit, not the export,
+    that says it did not count. The export command pairs this with
+    the audit verdict, so a blank receipt cell is never mistaken
+    for a clean ballot.
+    """
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    rows = io.StringIO()
+    writer = csv.writer(rows, lineterminator="\n")
+    writer.writerow(["index", "nullifier", "choice", "choice_label", "weight", "vote_data", "receipt"])
+    for index, ballot in enumerate(ballots, start=1):
+        try:
+            vote_data = ballot_vote_data(ballot, mode)
+            receipt = "0x" + receipt_for_ballot(ballot, election_id, mode).hex()
+        except ValueError:
+            vote_data = ""
+            receipt = ""
+        weight = ballot.get("weight", "") if mode == "weighted" else ""
+        writer.writerow([
+            index,
+            ballot["nullifier"],
+            _csv_choice(ballot, mode),
+            _timeline_choice_label(ballot, results["choices"], mode),
+            weight,
+            vote_data,
+            receipt,
+        ])
+    return rows.getvalue()
+
+
+def build_results_csv(results, ballots, election_id, mode="single"):
+    """Render the recomputed result as CSV, one row per choice.
+
+    Columns: ``choice_index``, ``choice`` (the choice name as
+    exported), ``votes`` and ``share_pct`` (the share of the tally
+    total, two decimals). The tallies are recomputed from the ballots
+    by ``audit_ballots`` — never copied from the export — so a
+    tampered export still shows the ballots' figures. A ``TOTAL`` row
+    closes the table with the sum of the votes column and 100.00%.
+    In approval mode the tallies can sum to more than the ballot
+    count (one ballot approves several choices) and in ranked mode
+    they are Borda points, so the share is of the tally total, not
+    of the ballots cast.
+    """
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    choice_count = len(results["choices"])
+    recomputed = audit_ballots(ballots, choice_count, mode=mode)
+    total = sum(recomputed["tallies"])
+    rows = io.StringIO()
+    writer = csv.writer(rows, lineterminator="\n")
+    writer.writerow(["choice_index", "choice", "votes", "share_pct"])
+    for index, (choice, votes) in enumerate(zip(results["choices"], recomputed["tallies"])):
+        share = (100.0 * votes / total) if total else 0.0
+        writer.writerow([index, choice, votes, "%.2f" % share])
+    writer.writerow(["TOTAL", "", total, "100.00"])
+    return rows.getvalue()
+
+
+def _write_csv_export(results, ballots, election_id, mode, verification, out_dir, note=None):
+    """Write ``ballots.csv`` + ``results.csv`` + ``summary.json`` into ``out_dir``; print the summary.
+
+    ``verification`` is the ``audit_results`` (export triple) or
+    ``verify_archive`` (archive) verdict for this election. The files
+    are written even when verification fails — an auditor needs the
+    ballots' figures for a failed election too — and the summary
+    names the failing checks, so a failed export is never mistaken
+    for a clean one. Returns the summary dict.
+    """
+    exported_mode = results.get("mode")
+    if isinstance(exported_mode, int) and not isinstance(exported_mode, bool):
+        mode = MODE_NAMES.get(exported_mode, mode)
+    if results.get("cancelled"):
+        status = "Cancelled"
+    elif results.get("finalized"):
+        status = "Finalized"
+    else:
+        status = "Not finalized"
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "ballots.csv"), "w", encoding="utf-8", newline="") as handle:
+        handle.write(build_ballot_csv(results, ballots, election_id, mode=mode))
+    with open(os.path.join(out_dir, "results.csv"), "w", encoding="utf-8", newline="") as handle:
+        handle.write(build_results_csv(results, ballots, election_id, mode=mode))
+    summary = {
+        "out_dir": out_dir,
+        "election_id": election_id,
+        "title": results.get("title", ""),
+        "mode": mode,
+        "status": status,
+        "ballots": len(ballots),
+        "choices": len(results["choices"]),
+        "valid": verification["valid"],
+        "failed_checks": [
+            name for name, passed in verification["checks"].items() if not passed
+        ],
+        "files": ["ballots.csv", "results.csv", "summary.json"],
+    }
+    if note is not None:
+        summary["note"] = note
+    with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2)
+        handle.write("\n")
+    print(json.dumps(summary, indent=2))
+    return summary
+
+
 def simulate_election(
     voter_count: int,
     choice_count: int,
@@ -2989,6 +3131,21 @@ def main(argv: list[str] | None = None) -> int:
                                   help="voting mode (default single; the export's mode field wins when present)")
     verify_receipt_p.add_argument("--out", default=None, help="where to write the report (default: print to stdout)")
 
+    export_csv_p = sub.add_parser(
+        "export-csv",
+        help="export an election as CSV for auditors: ballots.csv (one row per ballot with receipts) and results.csv (recomputed tallies and shares), plus a summary.json (exit 1 when verification fails)",
+    )
+    export_csv_p.add_argument("--results", default=None, help="export JSON from script/ExportResults.s.sol")
+    export_csv_p.add_argument("--ballots", default=None, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    export_csv_p.add_argument("--voters", default=None, help="voter-set JSON file")
+    export_csv_p.add_argument("--archive", default=None,
+                              help="archive JSON written by the archive command (alternative to --results/--ballots/--voters)")
+    export_csv_p.add_argument("--election-id", type=int, default=None,
+                              help="election id (required without --archive)")
+    export_csv_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                              help="voting mode (default single; the export's mode field wins when present)")
+    export_csv_p.add_argument("--out-dir", required=True, help="directory to write ballots.csv, results.csv and summary.json into (created if needed)")
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -3466,6 +3623,43 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(report)
             return 0 if verification["valid"] and archive_valid else 1
+        elif args.command == "export-csv":
+            if args.archive is not None:
+                if args.results is not None or args.ballots is not None or args.voters is not None:
+                    raise ValueError("export-csv takes either --archive or --results/--ballots/--voters, not both")
+                with open(args.archive, encoding="utf-8") as handle:
+                    archive = json.load(handle)
+                verification = verify_archive(archive, election_id=args.election_id)
+                results = archive["election"]
+                ballot_list = archive["ballots"]
+                election_id = verification["election_id"]
+                mode = verification["mode"]
+                archive_note = (
+                    "Note: this export was built from an archive, so the "
+                    "phantom-vote check (every ballot from a registered "
+                    "voter) could not run — archives carry commitments, "
+                    "not nullifier secrets. Run `audit-results` with the "
+                    "voter set for the full check."
+                )
+            else:
+                archive_note = None
+                if args.results is None or args.ballots is None or args.voters is None:
+                    raise ValueError("export-csv needs --results, --ballots and --voters, or --archive")
+                if args.election_id is None:
+                    raise ValueError("export-csv needs --election-id without --archive")
+                with open(args.results, encoding="utf-8") as handle:
+                    results = json.load(handle)
+                with open(args.ballots, encoding="utf-8") as handle:
+                    ballot_list = json.load(handle)["ballots"]
+                voters = load_voter_set(args.voters)
+                election_id = args.election_id
+                mode = args.mode
+                verification = audit_results(results, ballot_list, voters, election_id, mode=mode)
+            _write_csv_export(
+                results, ballot_list, election_id, mode, verification, args.out_dir,
+                note=archive_note,
+            )
+            return 0 if verification["valid"] else 1
         elif args.command == "ballot-chain":
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]
