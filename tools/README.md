@@ -85,6 +85,26 @@ python3 tools/voter_tool.py report --archive election-1-archive.json
 # -> # Election report: ... A committed example lives in
 #    tools/fixtures/election-report.example.md.
 
+# 6e. Compare two elections side by side as Markdown: the headline
+#    table (title, mode, status, choices, ballots, turnout, quorum,
+#    winner, margin, verification) and the per-choice tally table with
+#    the B-A delta when both sides share the mode and choice list.
+#    Each side takes the export triple or an archive (--archive-a /
+#    --archive-b); --seats ranks the top-k on each side. Every figure
+#    is recomputed from the ballots, never copied from the export —
+#    a tampered export shows the ballots' figures and a FAIL verdict
+#    (exit 1). A difference in winner or turnout is a finding, not an
+#    error: the verdict is MATCH when both verify and the winner
+#    matches, DIFFER when they verify but differ, FAIL when either
+#    side fails verification. A cancelled election has no winner and
+#    cannot verify as a finalized result, so it compares as FAIL.
+python3 tools/voter_tool.py compare \
+  --results-a exports/election-1-results.json \
+  --ballots-a exports/election-1-ballots.json --voters-a voters.json \
+  --election-id-a 1 --archive-b election-1-archive.json
+# -> # Election comparison: ... A committed example lives in
+#    tools/fixtures/election-compare.example.md.
+
 # 7. Dry-run a whole election off-chain first (no chain needed):
 #    10 voters, 3 choices, 80% turnout, reproducible with --seed 7.
 #    Writes the voter set and the ballots, prints the tally and the

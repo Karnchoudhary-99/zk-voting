@@ -36,6 +36,7 @@ a counter.
 - [x] Multi-winner top-k (`topWinners` ranks the top k choices by tally in any mode, fuzz + tooling mirror + demo step 20)
 - [x] Election archive (one self-contained JSON file per election — export + ballots + voter commitments, manifest-sealed, verifiable offline from public data)
 - [x] Election report (publishable Markdown report — recomputed result table, winner/top-k, turnout, quorum, verification verdict; full-triple and archive inputs)
+- [x] Election comparison (side-by-side Markdown comparison of two elections — headline table, per-choice tallies with deltas, MATCH/DIFFER/FAIL verdict; export-triple and archive inputs per side)
 - [x] Self-review checklist passed 2026-11-24 (fresh-clone verification: 164 Foundry + 56 pytest green, demo + audit verified, docs/self-review.md), re-run 2026-11-25 (218 Foundry + 79 pytest green, 18 invariants, demo + audit verified), re-run 2026-11-26 (308 Foundry + 111 pytest green, 29 invariants, demo + audit + archive verified, docs/self-review.md) and re-run 2026-11-27 (308 Foundry + 123 pytest green, 29 invariants, demo + audit + archive + report verified, docs/self-review.md) — public flip waits for the pace window (~2026-11-28)
 
 ## Design
@@ -590,6 +591,34 @@ valid, tampered, cancelled, unfinalized, top-k, ranked and archive
 paths and the CLI exit codes; a committed example lives in
 `tools/fixtures/election-report.example.md`.
 
+## Election comparison (done)
+
+`tools/voter_tool.py compare` puts two elections side by side as
+Markdown: a headline table (title, mode, status, choices, ballots,
+turnout, quorum, winner, margin, verification) and a per-choice tally
+table with the B−A delta when both elections share the mode and the
+choice list. Each side takes the export triple (`--results-a` /
+`--ballots-a` / `--voters-a`, `--election-id-a`) or an archive
+(`--archive-a`, the election id read from the file), and the same for
+side B; `--seats` ranks the top-k on each side instead of the winner.
+Like the report, every figure is recomputed from the ballots by
+`summarize_election`, never copied from the exports — so a tampered
+export shows the ballots' figures and a FAIL verdict, and the command
+exits 1, so a bad comparison is never silently published as clean. A
+difference in winner, turnout or mode is a finding, not an error:
+the verdict is MATCH when both sides verify and the winner matches,
+DIFFER when they verify but differ, FAIL when either side fails
+verification. A cancelled election has no winner to compare and
+cannot verify as a finalized result (the audit's finalization check
+is `finalized and not cancelled`), so it compares as FAIL with the
+status row showing Cancelled. When the modes differ the tallies count
+different units (votes vs Borda points, say), so the table shows both
+tallies with no delta; when the choice lists differ there is no
+per-choice table at all. Fourteen pytest tests cover the MATCH/DIFFER/
+FAIL verdicts, the delta table, the mode and choice-list cases, the
+cancelled and tampered sides, top-k and the CLI paths; a committed
+example lives in `tools/fixtures/election-compare.example.md`.
+
 ## Invariant fuzz tests + gas report (done)
 
 - `test/ZkVotingHandler.sol` + `test/ZkVotingInvariants.t.sol` —
@@ -714,7 +743,7 @@ voter-root fix (8), results attestation (12), ballot chain (11), export results 
 off-chain tooling cross-check (7), emergency pause (7), election cloning (10),
 election discovery (7), challenge window (12), turnout stats (13),
 vote delegation (23), multi-winner top-k (14), system invariants (29, stateful fuzz:
-256 runs x depth 100); plus 123 pytest tests for the Python tooling.
+256 runs x depth 100); plus 137 pytest tests for the Python tooling.
 
 ## License
 

@@ -22,10 +22,12 @@ from voter_tool import (  # noqa: E402
     audit_ballots,
     audit_results,
     build_archive,
+    build_compare,
     build_report,
     ballot_vote_data,
     bind_choice_weight,
     bind_choice_delegate,
+    compare_elections,
     compute_attestation_hash,
     compute_ballot_chain,
     compute_ballot_chain_genesis,
@@ -46,6 +48,7 @@ from voter_tool import (  # noqa: E402
     receipt_for_ballot,
     save_voter_set,
     simulate_election,
+    summarize_election,
     top_winners,
     unpack_ranking,
     verify_archive,
@@ -2078,4 +2081,268 @@ def test_cli_report_rejects_mixed_or_missing_inputs(tmp_path):
     )
     assert run.returncode == 2
     run = _run_cli("report", "--results", str(results_file), "--election-id", "1", cwd=repo)
+    assert run.returncode == 2
+
+
+# --- Election comparison ----------------------------------------------------
+
+
+def _flipped_fixture(election_id=1):
+    """The _audit_fixture triple with the winner flipped to Blue Rover."""
+    results, ballots, voters = _audit_fixture(election_id)
+    ballots = [
+        {"nullifier": ballots[0]["nullifier"], "choice": 1},
+        {"nullifier": ballots[1]["nullifier"], "choice": 0},
+        {"nullifier": ballots[2]["nullifier"], "choice": 1},
+    ]
+    results = dict(results, tallies=[1, 2], total_votes=3, winning_choice=1)
+    return results, ballots, voters
+
+
+def test_summarize_election_valid():
+    results, ballots, voters = _audit_fixture()
+    summary = summarize_election(results, ballots, voters, 1)
+    assert summary["title"] == "Best Mars Rover"
+    assert summary["mode"] == "single"
+    assert summary["status"] == "Finalized"
+    assert summary["tallies"] == [2, 1]
+    assert summary["leader_name"] == "Red Rover"
+    assert summary["leader_votes"] == 2
+    assert summary["margin"] == 1
+    assert summary["ballots_cast"] == 3
+    assert summary["registered_voters"] == 5
+    assert summary["turnout_pct"] == 60.0
+    assert summary["winner_text"] == "Red Rover"
+    assert summary["verification_valid"] is True
+    assert summary["verification_passed"] == summary["verification_total"] == 8
+    assert summary["unit"] == "Votes"
+
+
+def test_compare_same_election_matches():
+    results, ballots, voters = _audit_fixture()
+    summary = summarize_election(results, ballots, voters, 1)
+    comparison = compare_elections(summary, summary)
+    assert comparison["same_choices"] is True
+    assert comparison["same_winner"] is True
+    assert comparison["both_verified"] is True
+    assert comparison["differences"] == []
+    assert comparison["verdict"] == "MATCH"
+    markdown = build_compare(summary, summary)
+    assert markdown.startswith("# Election comparison: Best Mars Rover vs Best Mars Rover")
+    assert "| Winner | Red Rover | Red Rover | yes |" in markdown
+    assert "| Red Rover | 2 | 2 | +0 |" in markdown
+    assert "| Blue Rover | 1 | 1 | +0 |" in markdown
+    assert "**Verdict: MATCH.**" in markdown
+
+
+def test_compare_different_winners_differs():
+    results_a, ballots_a, voters = _audit_fixture()
+    results_b, ballots_b, _ = _flipped_fixture(2)
+    a = summarize_election(results_a, ballots_a, voters, 1)
+    b = summarize_election(results_b, ballots_b, voters, 2)
+    comparison = compare_elections(a, b)
+    assert comparison["same_winner"] is False
+    assert comparison["both_verified"] is True
+    assert comparison["verdict"] == "DIFFER"
+    assert "Winner" in comparison["differences"]
+    markdown = build_compare(a, b)
+    assert "| Winner | Red Rover | Blue Rover | no |" in markdown
+    assert "| Red Rover | 2 | 1 | -1 |" in markdown
+    assert "| Blue Rover | 1 | 2 | +1 |" in markdown
+    assert "**Verdict: DIFFER.**" in markdown
+
+
+def test_compare_different_modes_shows_units_not_delta():
+    single = simulate_election(10, 3, seed=7, election_id=2, turnout=0.8)
+    approval = simulate_election(10, 3, seed=7, election_id=3, turnout=0.8, mode="approval")
+    a = summarize_election(
+        _simulated_results(single, "Council", 2, "single", 0),
+        single["ballots"], single["voters"], 2,
+    )
+    b = summarize_election(
+        _simulated_results(approval, "Council", 3, "approval", 1),
+        approval["ballots"], approval["voters"], 3,
+    )
+    comparison = compare_elections(a, b)
+    assert comparison["same_choices"] is True
+    assert "Mode" in comparison["differences"]
+    markdown = build_compare(a, b)
+    assert "different modes (single vs approval)" in markdown
+    assert "no delta is shown" in markdown
+    assert "Δ" not in markdown
+    assert "| A | " in markdown  # per-choice table still lists both tallies
+
+
+def test_compare_different_choice_lists_skips_table():
+    results_a, ballots_a, voters = _audit_fixture()
+    simulated = simulate_election(10, 3, seed=7, election_id=2, turnout=0.8)
+    a = summarize_election(results_a, ballots_a, voters, 1)
+    b = summarize_election(
+        _simulated_results(simulated, "Council", 2, "single", 0),
+        simulated["ballots"], simulated["voters"], 2,
+    )
+    comparison = compare_elections(a, b)
+    assert comparison["same_choices"] is False
+    markdown = build_compare(a, b)
+    assert "different choice lists, so no per-choice table is shown" in markdown
+
+
+def test_compare_cancelled_has_no_winner():
+    results, ballots, voters = _audit_fixture()
+    a = summarize_election(results, ballots, voters, 1)
+    cancelled = dict(results, cancelled=True)
+    b = summarize_election(cancelled, ballots, voters, 1)
+    assert b["status"] == "Cancelled"
+    assert b["winner_text"] == "— (cancelled)"
+    # A cancelled election cannot verify as a finalized result: the
+    # audit's finalization check is `finalized and not cancelled`, so
+    # the comparison's verdict is FAIL, not DIFFER — the cancelled side
+    # has no verifiable result to compare against.
+    assert b["verification_valid"] is False
+    comparison = compare_elections(a, b)
+    assert comparison["same_winner"] is False
+    assert comparison["both_verified"] is False
+    assert comparison["verdict"] == "FAIL"
+    markdown = build_compare(a, b)
+    assert "| Status | Finalized | Cancelled | no |" in markdown
+    assert "**Verdict: FAIL.**" in markdown
+
+
+def test_compare_tampered_side_fails_verification():
+    results_a, ballots_a, voters = _audit_fixture()
+    results_b, ballots_b, _ = _audit_fixture()
+    results_b["tallies"] = [1, 2]
+    a = summarize_election(results_a, ballots_a, voters, 1)
+    b = summarize_election(results_b, ballots_b, voters, 1)
+    assert b["verification_valid"] is False
+    comparison = compare_elections(a, b)
+    assert comparison["both_verified"] is False
+    assert comparison["verdict"] == "FAIL"
+    markdown = build_compare(a, b)
+    # The table still shows the ballots' recomputed figures, not the export's.
+    assert "| Red Rover | 2 | 2 | +0 |" in markdown
+    assert "**Verdict: FAIL.**" in markdown
+
+
+def test_compare_top_seats_ranks_both_sides():
+    simulated = simulate_election(10, 3, seed=7, election_id=2, turnout=0.8)
+    results = _simulated_results(simulated, "Council", 2, "single", 0)
+    a = summarize_election(results, simulated["ballots"], simulated["voters"], 2, seats=2)
+    b = summarize_election(results, simulated["ballots"], simulated["voters"], 2, seats=2)
+    assert "1. " in a["winner_text"] and "2. " in a["winner_text"]
+    assert compare_elections(a, b)["verdict"] == "MATCH"
+
+
+def test_compare_rejects_bad_seats_and_missing_voters():
+    results, ballots, voters = _audit_fixture()
+    with pytest.raises(ValueError):
+        summarize_election(results, ballots, voters, 1, seats=0)
+    with pytest.raises(ValueError):
+        summarize_election(results, ballots, voters, 1, seats=3)
+    with pytest.raises(ValueError):
+        summarize_election(results, ballots, [], 1)
+    with pytest.raises(ValueError):
+        summarize_election(dict(results, choices=[]), ballots, voters, 1)
+
+
+def test_compare_fixture_matches_rebuilt_comparison():
+    fixture = Path(__file__).resolve().parent / "fixtures" / "election-compare.example.md"
+    first = simulate_election(10, 3, seed=7, election_id=2, turnout=0.8)
+    second = simulate_election(10, 3, seed=11, election_id=3, turnout=0.8)
+    a = summarize_election(
+        _simulated_results(first, "Council round 1", 2, "single", 0),
+        first["ballots"], first["voters"], 2,
+    )
+    b = summarize_election(
+        _simulated_results(second, "Council round 2", 3, "single", 0),
+        second["ballots"], second["voters"], 3,
+    )
+    assert build_compare(a, b) == fixture.read_text(encoding="utf-8")
+
+
+def _write_compare_fixtures(tmp_path):
+    """Write two _audit_fixture triples (A: Red wins, B: Blue wins); return paths."""
+    results_a, ballots_a, voters = _audit_fixture()
+    results_b, ballots_b, _ = _flipped_fixture()
+    files = {}
+    for tag, results, ballots in (("a", results_a, ballots_a), ("b", results_b, ballots_b)):
+        results_file = tmp_path / ("results-%s.json" % tag)
+        ballots_file = tmp_path / ("ballots-%s.json" % tag)
+        voters_file = tmp_path / ("voters-%s.json" % tag)
+        results_file.write_text(json.dumps(results), encoding="utf-8")
+        ballots_file.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+        save_voter_set(str(voters_file), voters)
+        files[tag] = (results_file, ballots_file, voters_file)
+    return files
+
+
+def _compare_cli_args(files, tag):
+    results_file, ballots_file, voters_file = files[tag]
+    return [
+        "--results-" + tag, str(results_file),
+        "--ballots-" + tag, str(ballots_file),
+        "--voters-" + tag, str(voters_file),
+        "--election-id-" + tag, "1",
+    ]
+
+
+def test_cli_compare_full_path_and_out_file(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    files = _write_compare_fixtures(tmp_path)
+    run = _run_cli("compare", *_compare_cli_args(files, "a"), *_compare_cli_args(files, "b"), cwd=repo)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("# Election comparison: Best Mars Rover vs Best Mars Rover")
+    assert "| Winner | Red Rover | Blue Rover | no |" in run.stdout
+    assert "**Verdict: DIFFER.**" in run.stdout
+    out_file = tmp_path / "compare.md"
+    run = _run_cli(
+        "compare", *_compare_cli_args(files, "a"), *_compare_cli_args(files, "b"),
+        "--out", str(out_file), cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout)
+    assert summary["valid"] is True
+    assert summary["same_winner"] is False
+    assert summary["verdict"] == "DIFFER"
+    assert out_file.read_text(encoding="utf-8").startswith("# Election comparison: Best Mars Rover")
+
+
+def test_cli_compare_tampered_side_exits_1(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    files = _write_compare_fixtures(tmp_path)
+    results_b = json.loads(files["b"][0].read_text(encoding="utf-8"))
+    results_b["tallies"] = [2, 1]
+    files["b"][0].write_text(json.dumps(results_b), encoding="utf-8")
+    run = _run_cli("compare", *_compare_cli_args(files, "a"), *_compare_cli_args(files, "b"), cwd=repo)
+    assert run.returncode == 1
+    assert "**Verdict: FAIL.**" in run.stdout
+
+
+def test_cli_compare_archive_path(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    archive = _archive_fixture()
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(archive), encoding="utf-8")
+    run = _run_cli(
+        "compare", "--archive-a", str(archive_file), "--archive-b", str(archive_file),
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("# Election comparison: Best Mars Rover vs Best Mars Rover")
+    assert "phantom-vote check" in run.stdout
+    assert "**Verdict: MATCH.**" in run.stdout
+
+
+def test_cli_compare_rejects_mixed_or_missing_inputs(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    files = _write_compare_fixtures(tmp_path)
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(_archive_fixture()), encoding="utf-8")
+    run = _run_cli(
+        "compare", "--archive-a", str(archive_file),
+        "--results-a", str(files["a"][0]),
+        *_compare_cli_args(files, "b"), cwd=repo,
+    )
+    assert run.returncode == 2
+    run = _run_cli("compare", *_compare_cli_args(files, "a"), "--results-b", str(files["b"][0]), cwd=repo)
     assert run.returncode == 2
