@@ -24,6 +24,7 @@ from voter_tool import (  # noqa: E402
     build_archive,
     build_compare,
     build_report,
+    build_timeline,
     ballot_vote_data,
     bind_choice_weight,
     bind_choice_delegate,
@@ -49,6 +50,7 @@ from voter_tool import (  # noqa: E402
     save_voter_set,
     simulate_election,
     summarize_election,
+    timeline_events,
     top_winners,
     unpack_ranking,
     verify_archive,
@@ -2345,4 +2347,276 @@ def test_cli_compare_rejects_mixed_or_missing_inputs(tmp_path):
     )
     assert run.returncode == 2
     run = _run_cli("compare", *_compare_cli_args(files, "a"), "--results-b", str(files["b"][0]), cwd=repo)
+    assert run.returncode == 2
+
+
+# --- Election timeline ------------------------------------------------------
+
+
+def test_timeline_events_running_tallies_and_leader():
+    results, ballots, voters = _audit_fixture()
+    timeline = timeline_events(results, ballots, voters, 1)
+    assert timeline["title"] == "Best Mars Rover"
+    assert timeline["mode"] == "single"
+    assert timeline["status"] == "Finalized"
+    assert timeline["registered_voters"] == 5
+    assert timeline["quorum"] == 0
+    assert timeline["milestones"] == []
+    events = timeline["events"]
+    assert len(events) == 5  # created + 3 ballots + closing
+    assert events[0]["kind"] == "created"
+    assert events[0]["tallies"] == [0, 0]
+    assert events[0]["ballots_cast"] == 0
+    assert events[1]["kind"] == "ballot"
+    assert events[1]["choice_label"] == "choice 0 (Red Rover)"
+    assert events[1]["tallies"] == [1, 0]
+    assert events[1]["leader"] == 0
+    assert events[1]["ballots_cast"] == 1
+    assert events[1]["turnout_pct"] == 20.0
+    assert events[1]["valid"] is True
+    assert events[2]["tallies"] == [1, 1]
+    assert events[2]["leader"] == 0  # tie goes to the earliest choice
+    assert events[2]["margin"] == 0
+    assert events[2]["turnout_pct"] == 40.0
+    assert events[3]["tallies"] == [2, 1]
+    assert events[3]["turnout_pct"] == 60.0
+    final = timeline["final"]
+    assert final["kind"] == "finalized"
+    assert final["leader"] == 0
+    assert final["leader_name"] == "Red Rover"
+    assert final["tallies"] == [2, 1]
+    assert timeline["verification_valid"] is True
+    assert timeline["verification_passed"] == timeline["verification_total"] == 8
+
+
+def test_timeline_quorum_milestone():
+    simulated = simulate_election(10, 3, seed=7, election_id=2, turnout=0.8, quorum=8)
+    results = _simulated_results(simulated, "Council", 2, "single", 0)
+    timeline = timeline_events(results, simulated["ballots"], simulated["voters"], 2)
+    assert timeline["quorum"] == 8
+    assert len(timeline["milestones"]) >= 1
+    quorum = [m for m in timeline["milestones"] if m["kind"] == "quorum_reached"]
+    assert len(quorum) == 1
+    assert quorum[0]["seq"] == 8
+    assert "Quorum of 8 reached at ballot 8" in quorum[0]["detail"]
+    assert timeline["events"][8]["ballots_cast"] == 8
+    assert timeline["final"]["tallies"] == simulated["tallies"]
+
+
+def test_timeline_leader_change_milestone():
+    results, ballots, voters = _flipped_fixture()
+    timeline = timeline_events(results, ballots, voters, 1)
+    changes = [m for m in timeline["milestones"] if m["kind"] == "leader_change"]
+    assert len(changes) == 2
+    assert changes[0]["seq"] == 2
+    assert "Red Rover" in changes[0]["detail"]
+    assert changes[1]["seq"] == 3
+    assert "Blue Rover" in changes[1]["detail"]
+    assert timeline["events"][1]["leader_name"] == "Blue Rover"
+    assert timeline["events"][2]["leader_name"] == "Red Rover"
+    assert timeline["events"][3]["leader_name"] == "Blue Rover"
+
+
+def test_timeline_cancelled_and_unfinalized():
+    results, ballots, voters = _audit_fixture()
+    cancelled = dict(results, cancelled=True)
+    timeline = timeline_events(cancelled, ballots, voters, 1)
+    assert timeline["status"] == "Cancelled"
+    assert timeline["final"]["kind"] == "cancelled"
+    assert "no winner" in timeline["final"]["detail"]
+    live = dict(results, finalized=False)
+    timeline = timeline_events(live, ballots, voters, 1)
+    assert timeline["status"] == "Not finalized"
+    assert timeline["final"]["kind"] == "live"
+    assert "live leader" in timeline["final"]["detail"]
+    assert "not a final result" in timeline["final"]["detail"]
+
+
+def test_timeline_tampered_export_reports_ballots_figures_and_fail():
+    results, ballots, voters = _audit_fixture()
+    results["tallies"] = [1, 2]
+    results["winning_choice"] = 1
+    timeline = timeline_events(results, ballots, voters, 1)
+    # The events still show the ballots' recomputed figures, not the export's.
+    assert timeline["events"][3]["tallies"] == [2, 1]
+    assert timeline["final"]["leader_name"] == "Red Rover"
+    assert timeline["verification_valid"] is False
+    markdown = build_timeline(results, ballots, voters, 1)
+    assert "| 3 | Ballot 3 | choice 0 (Red Rover)" in markdown
+    assert "| 2–1 | Red Rover (2) |" in markdown
+    assert "**Verdict: FAIL" in markdown
+
+
+def test_timeline_duplicate_nullifier_listed_but_not_counted():
+    results, ballots, voters = _audit_fixture()
+    ballots = ballots + [dict(ballots[0])]
+    timeline = timeline_events(results, ballots, voters, 1)
+    assert len(timeline["events"]) == 6
+    duplicate = timeline["events"][4]
+    assert duplicate["valid"] is False
+    assert duplicate["invalid_reason"] == "duplicate nullifier"
+    assert "not counted" in duplicate["detail"]
+    assert duplicate["tallies"] == [2, 1]
+    assert duplicate["ballots_cast"] == 3
+    assert timeline["verification_valid"] is False
+
+
+def test_timeline_invalid_choice_listed_but_not_counted():
+    results, ballots, voters = _audit_fixture()
+    # A fresh nullifier with an out-of-range choice.
+    outsider = generate_voter_set(1, seed=99)[0]
+    bad = {
+        "nullifier": "0x" + compute_nullifier(int(outsider["nullifier_secret"], 16), 1).hex(),
+        "choice": 9,
+    }
+    timeline = timeline_events(results, ballots + [bad], voters, 1)
+    invalid = timeline["events"][4]
+    assert invalid["valid"] is False
+    assert invalid["invalid_reason"] == "invalid choice"
+    assert invalid["tallies"] == [2, 1]
+    assert invalid["ballots_cast"] == 3
+
+
+def test_timeline_ranked_mode_counts_borda_points():
+    simulated = simulate_election(10, 3, seed=7, election_id=3, turnout=0.8, mode="ranked")
+    results = _simulated_results(simulated, "Ranked council", 3, "ranked", 2)
+    timeline = timeline_events(results, simulated["ballots"], simulated["voters"], 3)
+    first = timeline["events"][1]
+    assert first["choice_label"].startswith("ranks ")
+    # Each ranked ballot hands out 2 + 1 + 0 = 3 Borda points.
+    assert sum(timeline["events"][1]["tallies"]) == 3
+    assert timeline["final"]["tallies"] == simulated["tallies"]
+    markdown = build_timeline(results, simulated["ballots"], simulated["voters"], 3)
+    assert "mode ranked" in markdown
+    assert "ranks " in markdown
+
+
+def test_timeline_weighted_mode_counts_weight():
+    simulated = simulate_election(10, 3, seed=7, election_id=4, turnout=0.8, mode="weighted")
+    results = _simulated_results(simulated, "Weighted council", 4, "weighted", 3)
+    timeline = timeline_events(results, simulated["ballots"], simulated["voters"], 4)
+    first = timeline["events"][1]
+    assert "weight" in first["choice_label"]
+    assert timeline["final"]["tallies"] == simulated["tallies"]
+    assert sum(timeline["final"]["tallies"]) == sum(
+        b["weight"] for b in simulated["ballots"]
+    )
+
+
+def test_timeline_rejects_missing_voters_and_empty_choices():
+    results, ballots, voters = _audit_fixture()
+    with pytest.raises(ValueError):
+        timeline_events(results, ballots, [], 1)
+    with pytest.raises(ValueError):
+        timeline_events(dict(results, choices=[]), ballots, voters, 1)
+
+
+def test_timeline_escapes_pipe_in_choice_name():
+    results, ballots, voters = _audit_fixture()
+    results["choices"] = ["Red | Rover", "Blue Rover"]
+    markdown = build_timeline(results, ballots, voters, 1)
+    assert "choice 0 (Red \\| Rover)" in markdown
+
+
+def test_timeline_from_archive_marks_phantom_check_unavailable():
+    archive = _archive_fixture()
+    verification = verify_archive(archive)
+    verification = {
+        "checks": verification["checks"],
+        "valid": verification["valid"],
+        "note": "phantom-vote check could not run from an archive",
+    }
+    timeline = timeline_events(
+        archive["election"], archive["ballots"], [], archive["election"]["election_id"],
+        verification=verification,
+    )
+    assert timeline["verification_valid"] is True
+    markdown = build_timeline(
+        archive["election"], archive["ballots"], [], archive["election"]["election_id"],
+        verification=verification,
+    )
+    assert "phantom-vote check could not run from an archive" in markdown
+    assert "**Verdict: PASS" in markdown
+
+
+def test_timeline_fixture_matches_rebuilt_timeline():
+    fixture = Path(__file__).resolve().parent / "fixtures" / "election-timeline.example.md"
+    simulated = simulate_election(10, 3, seed=7, election_id=2, turnout=0.8, quorum=8)
+    results = _simulated_results(simulated, "Council", 2, "single", 0)
+    assert build_timeline(results, simulated["ballots"], simulated["voters"], 2) == fixture.read_text(encoding="utf-8")
+
+
+def _write_timeline_fixture(tmp_path):
+    """Write the _audit_fixture triple to files; return the paths."""
+    results, ballots, voters = _audit_fixture()
+    results_file = tmp_path / "results.json"
+    ballots_file = tmp_path / "ballots.json"
+    voters_file = tmp_path / "voters.json"
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    ballots_file.write_text(json.dumps({"ballots": ballots}), encoding="utf-8")
+    save_voter_set(str(voters_file), voters)
+    return results_file, ballots_file, voters_file
+
+
+def test_cli_timeline_full_path_and_out_file(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_file, ballots_file, voters_file = _write_timeline_fixture(tmp_path)
+    run = _run_cli(
+        "timeline", "--results", str(results_file), "--ballots", str(ballots_file),
+        "--voters", str(voters_file), "--election-id", "1", cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("# Election timeline: Best Mars Rover")
+    assert "Election 1 · mode single · Finalized" in run.stdout
+    assert "| 1 | Ballot 1 | choice 0 (Red Rover)" in run.stdout
+    assert "**Verdict: PASS" in run.stdout
+    out_file = tmp_path / "timeline.md"
+    run = _run_cli(
+        "timeline", "--results", str(results_file), "--ballots", str(ballots_file),
+        "--voters", str(voters_file), "--election-id", "1", "--out", str(out_file),
+        cwd=repo,
+    )
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["valid"] is True
+    assert out_file.read_text(encoding="utf-8").startswith("# Election timeline: Best Mars Rover")
+
+
+def test_cli_timeline_tampered_export_exits_1(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_file, ballots_file, voters_file = _write_timeline_fixture(tmp_path)
+    results = json.loads(results_file.read_text(encoding="utf-8"))
+    results["tallies"] = [1, 2]
+    results_file.write_text(json.dumps(results), encoding="utf-8")
+    run = _run_cli(
+        "timeline", "--results", str(results_file), "--ballots", str(ballots_file),
+        "--voters", str(voters_file), "--election-id", "1", cwd=repo,
+    )
+    assert run.returncode == 1
+    assert "**Verdict: FAIL" in run.stdout
+    assert "| 2–1 | Red Rover (2) |" in run.stdout
+
+
+def test_cli_timeline_archive_path(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    archive = _archive_fixture()
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(archive), encoding="utf-8")
+    run = _run_cli("timeline", "--archive", str(archive_file), "--election-id", "1", cwd=repo)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("# Election timeline: Best Mars Rover")
+    assert "phantom-vote check" in run.stdout
+    assert "**Verdict: PASS" in run.stdout
+
+
+def test_cli_timeline_rejects_mixed_or_missing_inputs(tmp_path):
+    repo = Path(__file__).resolve().parent.parent
+    results_file, ballots_file, voters_file = _write_timeline_fixture(tmp_path)
+    archive_file = tmp_path / "archive.json"
+    archive_file.write_text(json.dumps(_archive_fixture()), encoding="utf-8")
+    run = _run_cli(
+        "timeline", "--archive", str(archive_file), "--results", str(results_file),
+        "--election-id", "1", cwd=repo,
+    )
+    assert run.returncode == 2
+    run = _run_cli("timeline", "--results", str(results_file), "--election-id", "1", cwd=repo)
     assert run.returncode == 2
