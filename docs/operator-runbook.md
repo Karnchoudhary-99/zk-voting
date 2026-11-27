@@ -366,6 +366,24 @@ python3 tools/voter_tool.py verify-archive --archive election-<id>-archive.json
 #    full `audit-results` with the private voter set for that check.
 ```
 
+Publish the result as a Markdown report for the record or the
+public — the result table, the winner (or the top-k ranking with
+`--seats`), turnout and quorum, and the verification table, all
+recomputed from the ballots rather than copied from the export:
+
+```sh
+python3 tools/voter_tool.py report \
+  --results exports/election-<id>-results.json \
+  --ballots exports/election-<id>-ballots.json --voters <voter-set.json> \
+  --election-id <id> --out election-<id>-report.md
+# -> # Election report: ... with a PASS/FAIL verdict (exit 1 on FAIL,
+#    so a bad report is never silently published as clean). From an
+#    archive instead: `report --archive election-<id>-archive.json`
+#    (the election id is read from the archive) — the report then
+#    says plainly that the phantom-vote check could not run from
+#    public data alone.
+```
+
 ## 7. Re-run an election (clone)
 
 A finished or cancelled election can be re-run without retyping

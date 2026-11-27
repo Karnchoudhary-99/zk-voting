@@ -69,6 +69,22 @@ python3 tools/voter_tool.py verify-archive --archive election-1-archive.json
 # -> valid: true, with the 13 per-check verdicts. A committed
 #    example lives in tools/fixtures/election-archive.example.json.
 
+# 6d. Publish the result as a Markdown report: the result table,
+#    the winner (or the top-k ranking with --seats), turnout and
+#    quorum, and the verification table — all recomputed from the
+#    ballots, never copied from the export, so a tampered export
+#    still shows the ballots' figures and a FAIL verdict (exit 1).
+#    From an archive instead, --archive reads the self-contained
+#    file and says plainly that the phantom-vote check could not
+#    run from it. --out writes the file, otherwise it prints.
+python3 tools/voter_tool.py report \
+  --results exports/election-1-results.json \
+  --ballots exports/election-1-ballots.json --voters voters.json \
+  --election-id 1 --out election-1-report.md
+python3 tools/voter_tool.py report --archive election-1-archive.json
+# -> # Election report: ... A committed example lives in
+#    tools/fixtures/election-report.example.md.
+
 # 7. Dry-run a whole election off-chain first (no chain needed):
 #    10 voters, 3 choices, 80% turnout, reproducible with --seed 7.
 #    Writes the voter set and the ballots, prints the tally and the
