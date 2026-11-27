@@ -478,6 +478,31 @@ python3 tools/voter_tool.py verify-receipt --archive election-1-archive.json \
 #    tools/fixtures/election-receipt.example.md.
 ```
 
+Export an election as CSV for auditors — `ballots.csv` (one row per
+ballot: index, nullifier, choice, choice label, weight, vote data,
+receipt) and `results.csv` (one row per choice with the recomputed
+tallies and shares, plus a TOTAL row), with a `summary.json`
+alongside (election, mode, status, counts, the verification verdict
+and the failing checks, the file list). The tallies are recomputed
+from the ballots, never copied from the export, so a tampered export
+still shows the ballots' figures; the files are written even when
+verification fails, and the command exits 1. From an archive
+instead, `--archive` reads the self-contained file and the summary
+says plainly that the phantom-vote check could not run from it:
+
+```sh
+python3 tools/voter_tool.py export-csv \
+  --results exports/election-1-results.json \
+  --ballots exports/election-1-ballots.json --voters voters.json \
+  --election-id 1 --out-dir election-1-csv
+python3 tools/voter_tool.py export-csv --archive election-1-archive.json \
+  --out-dir election-1-csv
+# -> {"out_dir": "election-1-csv", "election_id": 1, ... "valid": true}
+#    Committed examples live in
+#    tools/fixtures/election-1-ballots.example.csv and
+#    tools/fixtures/election-1-results.example.csv.
+```
+
 ## 7. Re-run an election (clone)
 
 A finished or cancelled election can be re-run without retyping
