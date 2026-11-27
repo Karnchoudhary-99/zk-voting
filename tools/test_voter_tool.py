@@ -3401,7 +3401,7 @@ def test_cli_export_csv_summary_json_cancelled_status(tmp_path):
     on_disk = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
     assert on_disk["status"] == "Cancelled"
     assert on_disk["valid"] is False
-    assert "election_finalized" in on_disk["failed_checks"]
+    assert "finalized" in on_disk["failed_checks"]
     assert "note" not in on_disk
 
 
