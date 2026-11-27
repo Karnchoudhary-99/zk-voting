@@ -2957,3 +2957,96 @@ def test_verify_receipt_election_id_mismatch_fails():
     assert report["checks"]["election_id_matches"] is False
     assert report["checks"]["receipt_found"] is False
     assert report["valid"] is False
+
+
+def test_build_receipt_report_counted():
+    results, ballots, voters, receipt = _receipt_fixture()
+    report = build_receipt_report(results, ballots, voters, receipt, 1)
+    assert report.startswith("# Ballot receipt verification: Best Mars Rover\n")
+    assert "Receipt `%s` · Election 1 · mode single · Finalized" % receipt in report
+    assert "**Verdict: COUNTED — ballot #2 of 3.**" in report
+    assert "- Ballot: nullifier `0x1584454597b8f82a97c4884796ce56d7e48a82d72c6cdaf80e0e1a485879abec`, choice 1 (Blue Rover)." in report
+    assert "| receipt_found | PASS |" in report
+    assert "| ballot_counted | PASS |" in report
+    assert "the voter stays anonymous" in report
+
+
+def test_build_receipt_report_not_found():
+    results, ballots, voters, _ = _receipt_fixture()
+    report = build_receipt_report(results, ballots, voters, "0x" + "00" * 32, 1)
+    assert "**Verdict: NOT FOUND.**" in report
+    assert "No published ballot has this receipt" in report
+    assert "| receipt_found | FAIL |" in report
+    assert "Ballot: nullifier" not in report
+
+
+def test_build_receipt_report_found_but_not_counted_duplicate():
+    results, ballots, voters, receipt = _receipt_fixture()
+    report = build_receipt_report(results, ballots + [dict(ballots[1])], voters, receipt, 1)
+    assert "**Verdict: FOUND BUT NOT COUNTED — ballot #2 of 4.**" in report
+    assert "its nullifier appears 2 times in the published list" in report
+    assert "| ballot_counted | FAIL |" in report
+
+
+def test_build_receipt_report_found_but_not_counted_invalid_choice():
+    results, ballots, voters, _ = _receipt_fixture()
+    # A unique nullifier (so the duplicate explanation cannot fire) with
+    # an out-of-range choice: found, but the ballot never counted.
+    bad = {
+        "nullifier": "0x" + compute_nullifier(0xDEAD, 1).hex(),
+        "choice": 99,
+    }
+    receipt = "0x" + receipt_for_ballot(bad, 1).hex()
+    report = build_receipt_report(results, ballots + [bad], voters, receipt, 1)
+    assert "**Verdict: FOUND BUT NOT COUNTED — ballot #4 of 4.**" in report
+    assert "its choice is not valid for this election" in report
+
+
+def test_build_receipt_report_archive_note():
+    results, ballots, _, receipt = _receipt_fixture()
+    report = build_receipt_report(results, ballots, None, receipt, 1)
+    assert "**Verdict: COUNTED — ballot #2 of 3.**" in report
+    assert "no voter set was given" in report
+
+
+def test_build_receipt_report_ranked_mode_labels_ranking():
+    simulated = simulate_election(6, 3, seed=5, election_id=3, mode="ranked")
+    results = _simulated_results(simulated, "Ranked council", 3, "ranked", 2)
+    ballot = simulated["ballots"][0]
+    receipt = "0x" + receipt_for_ballot(ballot, 3, "ranked").hex()
+    report = build_receipt_report(
+        results, simulated["ballots"], simulated["voters"], receipt, 3, mode="ranked"
+    )
+    assert "**Verdict: COUNTED — ballot #1 of" in report
+    assert "ranks " in report
+    assert "mode ranked" in report
+
+
+def test_build_receipt_report_weighted_mode_labels_weight():
+    simulated = simulate_election(6, 3, seed=5, election_id=3, mode="weighted")
+    results = _simulated_results(simulated, "Weighted council", 3, "weighted", 3)
+    ballot = simulated["ballots"][0]
+    receipt = "0x" + receipt_for_ballot(ballot, 3, "weighted").hex()
+    report = build_receipt_report(
+        results, simulated["ballots"], simulated["voters"], receipt, 3, mode="weighted"
+    )
+    assert "**Verdict: COUNTED — ballot #1 of" in report
+    assert "weight %d" % ballot["weight"] in report
+    assert "mode weighted" in report
+
+
+def test_build_receipt_report_escapes_pipe_in_title():
+    results, ballots, voters, receipt = _receipt_fixture()
+    piped = dict(results, title="Best | Rover")
+    assert "# Ballot receipt verification: Best \\| Rover" in build_receipt_report(
+        piped, ballots, voters, receipt, 1
+    )
+
+
+def test_build_receipt_report_cancelled_election():
+    results, ballots, voters, receipt = _receipt_fixture()
+    cancelled = dict(results, cancelled=True)
+    report = build_receipt_report(cancelled, ballots, voters, receipt, 1)
+    assert "mode single · Cancelled" in report
+    assert "| election_finalized | FAIL |" in report
+    assert "**Verdict: COUNTED" not in report
