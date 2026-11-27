@@ -2971,6 +2971,20 @@ def main(argv: list[str] | None = None) -> int:
                           help="number of top choices to rank on each side (1 = the winner)")
     digest_p.add_argument("--out", default=None, help="where to write the digest (default: print to stdout)")
 
+    verify_receipt_p = sub.add_parser(
+        "verify-receipt",
+        help="verify one ballot receipt against the published ballots: found, counted, finalized and registered-voter checks as Markdown (exit 1 when any check fails)",
+    )
+    verify_receipt_p.add_argument("--results", default=None, help="export JSON from script/ExportResults.s.sol")
+    verify_receipt_p.add_argument("--ballots", default=None, help="JSON file: {\"ballots\": [{\"nullifier\": \"0x...\", \"choice\": 0}]}")
+    verify_receipt_p.add_argument("--voters", default=None, help="voter-set JSON file")
+    verify_receipt_p.add_argument("--election-id", type=int, default=None,
+                                  help="election id (required without --archive)")
+    verify_receipt_p.add_argument("--receipt", default=None, help="ballot receipt as a 0x-prefixed hex string")
+    verify_receipt_p.add_argument("--mode", choices=["single", "approval", "ranked", "weighted"], default="single",
+                                  help="voting mode (default single; the export's mode field wins when present)")
+    verify_receipt_p.add_argument("--out", default=None, help="where to write the report (default: print to stdout)")
+
     verify = sub.add_parser("verify", help="verify a membership proof against a root")
     verify.add_argument("--root", required=True)
     verify.add_argument("--leaf", required=True)
@@ -3368,6 +3382,39 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(markdown)
             return 0 if digest["all_verified"] else 1
+        elif args.command == "verify-receipt":
+            if args.receipt is None:
+                raise ValueError("verify-receipt needs --receipt (or --receipt-file)")
+            if args.results is None or args.ballots is None or args.voters is None:
+                raise ValueError("verify-receipt needs --results, --ballots and --voters, or --archive")
+            if args.election_id is None:
+                raise ValueError("verify-receipt needs --election-id without --archive")
+            with open(args.results, encoding="utf-8") as handle:
+                results = json.load(handle)
+            with open(args.ballots, encoding="utf-8") as handle:
+                ballot_list = json.load(handle)["ballots"]
+            voters = load_voter_set(args.voters)
+            verification = verify_receipt(
+                results, ballot_list, voters, args.receipt, args.election_id, mode=args.mode
+            )
+            report = build_receipt_report(
+                results, ballot_list, voters, args.receipt, args.election_id,
+                mode=args.mode, verification=verification,
+            )
+            if args.out is not None:
+                with open(args.out, "w", encoding="utf-8") as handle:
+                    handle.write(report)
+                print(json.dumps({
+                    "report": args.out,
+                    "election_id": args.election_id,
+                    "receipt": verification["receipt"],
+                    "found": verification["found"],
+                    "counted": verification["counted"],
+                    "valid": verification["valid"],
+                }, indent=2))
+            else:
+                print(report)
+            return 0 if verification["valid"] else 1
         elif args.command == "ballot-chain":
             with open(args.ballots, encoding="utf-8") as handle:
                 ballot_list = json.load(handle)["ballots"]
