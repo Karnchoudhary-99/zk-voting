@@ -2999,7 +2999,7 @@ def test_build_receipt_report_found_but_not_counted_invalid_choice():
     receipt = "0x" + receipt_for_ballot(bad, 1).hex()
     report = build_receipt_report(results, ballots + [bad], voters, receipt, 1)
     assert "**Verdict: FOUND BUT NOT COUNTED — ballot #4 of 4.**" in report
-    assert "its choice is not valid for this election" in report
+    assert "but the ballot's choice is not valid for this election" in report
 
 
 def test_build_receipt_report_archive_note():
