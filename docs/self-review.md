@@ -1,3 +1,59 @@
+# Self-review checklist — 2026-11-27 (re-run 3)
+
+Re-run at `main` at PR #51 (election digest). The 2026-11-27 re-run 2
+predates PR #51 — the election digest — so the checklist was re-run
+in full before the public flip. The flip itself waits for the pace
+window (earliest ~2026-11-28); this checklist only verifies the repo
+is ready for it.
+
+**Fresh-clone step, resolved:** the deviation from re-run 2 is closed
+— this re-run verified a genuine fresh clone
+(`/tmp/zk-voting-review5`, at merge commit `1594841`, submodule
+initialized) instead of the main work tree. Nothing in the clone was
+edited during the review.
+
+## Results
+
+| Check | Result |
+|---|---|
+| Fresh clone builds (`forge build`) | ✅ clean (only pre-existing `block.timestamp` lints — voting windows are by design) |
+| `forge fmt --check` | ✅ clean |
+| Foundry suite (`forge test`) | ✅ 308 passed, 0 failed (23 suites, incl. 29 fuzz invariants, 256 runs × depth 100, 0 reverts) |
+| Python suite (`pytest tools/test_voter_tool.py`) | ✅ 166 passed |
+| Demo (`forge script script/Demo.s.sol`) | ✅ runs end-to-end: all twenty walkthroughs complete, 13 elections finalize with the expected winners (council 2), 0 failed finalizations |
+| Export audit (`audit-results` on `exports/election-1-*.json`) | ✅ valid, all 12 checks pass |
+| Archive (`archive` + `verify-archive` on the same export) | ✅ valid, all 13 checks pass |
+| Election report (`report` on the same export, `--archive` on the fixture) | ✅ valid: export report 12/12 PASS, archive report 13/13 PASS with the phantom-check note |
+| Election comparison (`compare` export vs archive of the same election) | ✅ MATCH, both sides verify |
+| Election timeline (`timeline` on the same export, `--archive` on the archive) | ✅ valid: export timeline 12/12 PASS, archive timeline 13/13 PASS with the phantom-check note |
+| Election digest (`digest` on the export archive + the archive fixture) | ✅ valid: 2 elections, 7 ballots, ALL VERIFIED, both rows PASS 13/13 with the phantom-check note |
+| README test counts (308 Foundry + 166 pytest) | ✅ match the suite |
+| Gas report vs `forge build --sizes` | ✅ matches (ZkVoting 22,428 B runtime, deploy 6,412,550 gas; 2,148 B EIP-170 margin) |
+| EIP-170 size limit (24,576 B runtime) | ✅ all contracts under it (largest: ZkVoting 22,428 B) |
+| LICENSE | ✅ MIT, present |
+| `.gitignore` | ✅ sane (`out/`, `cache/`, `__pycache__/`, `exports/`, `*.log`) |
+| TODO / FIXME stubs | ✅ none (the only hit is this checklist's own row text) |
+| Secrets / keys / tokens in the tree | ✅ none (hex values found are public test vectors: attestation hash, chain head, fixture commitments; `secret` hits are design-doc mentions of voter secrets, which never leave the voter's machine) |
+| Tracked binaries | ✅ none (68 tracked files, all source/docs/fixtures; `lib/forge-std` is a submodule) |
+| Honest limitations documented | ✅ placeholder trusted-setup key, keccak256 instead of Poseidon, no circuit yet, archive cannot re-check phantom votes, report/timeline/digest recompute from ballots, timeline has no wall-clock times, digest rejects duplicate election ids (README + gas report + tooling docs) |
+
+## Findings
+
+None code-side. One note for the flip: GitHub Actions is
+billing-blocked at the account level (PR #51 CI also failed in 2 s
+with zero steps executed), so CI has not run on `main` since PR #40.
+The merges since then were verified locally per the #36 precedent.
+Karn needs to fix the billing/spending limit on return and re-run
+CI on `main` after the flip.
+
+## Previous review (2026-11-27, PR #49)
+
+- Fresh-clone step blocked by an execution-risk check — verified on
+  the main work tree at the same commit instead; retried and resolved
+  in this re-run (fresh clone at PR #51).
+- The election digest (PR #51) is the only change since; this re-run
+  covers it.
+
 # Self-review checklist — 2026-11-27 (re-run 2)
 
 Re-run at `main` at PR #49 (election timeline). The 2026-11-27 review
