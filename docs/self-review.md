@@ -1,3 +1,63 @@
+# Self-review checklist — 2026-11-28 (final, at the public flip)
+
+Final re-run at `main` at PR #56 (merge commit `7bebf3b`). The
+2026-11-27 re-run 4 predates only the docs-only PR #56 commit, so
+this re-run re-verifies the whole checklist on a genuine fresh
+clone (`/tmp/zk-voting-flip-review`, submodule initialized) at the
+exact commit being flipped. Nothing in the clone was edited during
+the review. One environment note: the VM's system python3 has no
+pytest installed, so the Python suite ran in a disposable
+`/tmp/zk-review-venv` (pytest 9.2.0) — a machine setup gap, not a
+repo problem. `exports/` is gitignored, so the clone had no export
+files until `forge test` ran — `test/ExportResults.t.sol` writes
+`exports/election-1-*.json` itself, and every tool check below ran
+against that generated export, i.e. the repo's own export audited
+by the repo's own tools, with `--voters
+tools/fixtures/voter-set.json` (the 5-voter set the export test
+uses).
+
+## Results
+
+| Check | Result |
+|---|---|
+| Fresh clone builds (`forge build`) | ✅ clean (only pre-existing `block.timestamp` lints — voting windows are by design) |
+| `forge fmt --check` | ✅ clean |
+| Foundry suite (`forge test`) | ✅ 308 passed, 0 failed (23 suites, incl. 29 fuzz invariants, 256 runs × depth 100, 0 reverts) |
+| Python suite (`pytest tools/test_voter_tool.py`) | ✅ 229 passed |
+| Demo (`forge script script/Demo.s.sol`) | ✅ runs end-to-end: all twenty walkthroughs complete, 13 elections finalize with the expected winners (council 2), 0 failed finalizations |
+| Export audit (`audit-results` on `exports/election-1-*.json`) | ✅ valid, all 12 checks pass |
+| Archive (`archive` + `verify-archive` on the same export) | ✅ valid, all 13 checks pass |
+| Election report (`report` on the same export, `--archive` on the archive) | ✅ valid: export report 12/12 PASS, archive report 13/13 PASS with the phantom-check note |
+| Election comparison (`compare` export vs archive of the same election) | ✅ MATCH, both sides verify |
+| Election timeline (`timeline` on the same export, `--archive` on the archive) | ✅ valid: export timeline 12/12 PASS, archive timeline 13/13 PASS with the phantom-check note |
+| Election digest (`digest` on the export archive + the archive fixture) | ✅ valid: 2 elections, 7 ballots, ALL VERIFIED, both rows PASS 13/13 with the phantom-check note |
+| Ballot receipt verification (`verify-receipt` on the same export) | ✅ valid: COUNTED, ballot #2 of 3, all checks pass |
+| Batch receipt verification (`verify-receipts` on the same export) | ✅ valid: ALL COUNTED — 3 of 3 receipts |
+| CSV export (`export-csv` on the same export) | ✅ valid: ballots.csv, results.csv and summary.json written |
+| README test counts (308 Foundry + 229 pytest) | ✅ match the suite |
+| Gas report vs `forge build --sizes` | ✅ matches (ZkVoting 22,428 B runtime, deploy 6,412,550 gas; 2,148 B EIP-170 margin) |
+| EIP-170 size limit (24,576 B runtime) | ✅ all contracts under it (largest: ZkVoting 22,428 B) |
+| LICENSE | ✅ MIT, present |
+| `.gitignore` | ✅ sane (`out/`, `cache/`, `__pycache__/`, `exports/`, `*.log`) |
+| TODO / FIXME stubs | ✅ none in tracked source (only git hook sample files under `.git/hooks/`, not part of the repo) |
+| Secrets / keys / tokens in the tree | ✅ none (only `--private-key` CLI-flag mentions in scripts/docs; hex values found are public test vectors: attestation hash, chain head, fixture commitments; `secret` hits are design-doc mentions of voter secrets, which never leave the voter's machine) |
+| Tracked binaries | ✅ none (72 tracked files, all source/docs/fixtures; `lib/forge-std` is a submodule) |
+| Honest limitations documented | ✅ placeholder trusted-setup key, keccak256 instead of Poseidon, no circuit yet, archive cannot re-check phantom votes, report/timeline/digest recompute from ballots, timeline has no wall-clock times, digest rejects duplicate election ids (README + gas report + tooling docs) |
+
+## Findings
+
+None. One note carried to the flip: GitHub Actions is
+billing-blocked at the account level (PR #56 CI also failed in 2 s
+with zero steps executed), so CI has not run on `main` since PR #40.
+The merges since then were verified locally per the #36 precedent.
+Karn needs to fix the billing/spending limit on return and re-run
+CI on `main` after the flip.
+
+## Previous review (2026-11-27, PR #55)
+
+- Re-run 4 at PR #55, fresh clone, no findings; this final re-run
+  covers only the docs-only PR #56 commit on top of it.
+
 # Self-review checklist — 2026-11-27 (re-run 4)
 
 Re-run at `main` at PR #55 (batch receipt verification). The 2026-11-27
