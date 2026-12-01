@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.24;
+pragma solidity 0.8.39;
 
 /// @title IVerifier — interface for zero-knowledge proof verification
 /// @notice A ballot's proof is verified through this interface so the

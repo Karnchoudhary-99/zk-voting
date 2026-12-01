@@ -802,8 +802,8 @@ in `tools/fixtures/election-1-ballots.example.csv` and
   so a council or shortlist read can never disagree with the
   ballots that produced it.
 - `docs/gas-report.md` — contract sizes (all under the EIP-170
-  24,576-byte limit; `ZkVoting` is 22,428 bytes runtime), full-system
-  deployment at 6,412,550 gas, and happy-path call costs. Ballot gas
+  24,576-byte limit; `ZkVoting` is 22,485 bytes runtime), full-system
+  deployment at 6,419,282 gas, and happy-path call costs. Ballot gas
   is measured against `MockVerifier`; a real `Groth16Verifier`
   ballot adds the `ecPairing` precompile on top.
 

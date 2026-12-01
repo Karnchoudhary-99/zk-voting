@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.24;
+pragma solidity 0.8.39;
 
 /// @title Merkle — Merkle root computation and membership proofs
 /// @notice The election's `voterRoot` is the Merkle root of the registered
