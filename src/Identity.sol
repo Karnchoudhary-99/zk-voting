@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.24;
+pragma solidity 0.8.39;
 
 /// @title Identity — identity commitment and nullifier scheme for ZK voting
 /// @notice Semaphore-style identity scheme, simplified for on-chain use:

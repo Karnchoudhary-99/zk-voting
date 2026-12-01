@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.24;
+pragma solidity 0.8.39;
 
 /// @title Ownable — minimal single-owner access control
 /// @notice Dependency-free owner pattern shared by the registries.
